@@ -7,12 +7,15 @@ dotenv.config();
 const adapter = new PrismaLibSql({ url: "file:dev.db" });
 const prisma = new PrismaClient({ adapter });
 
-const ACCESS_TOKEN =
-  "REMOVED_TOKEN";
-const WABA_ID = "000000000000000";
-const PHONE_NUMBER_ID = "000000000000000";
+const ACCESS_TOKEN = process.env.META_ACCESS_TOKEN;
+const WABA_ID = process.env.WABA_ID;
+const PHONE_NUMBER_ID = process.env.PHONE_NUMBER_ID;
 
 async function main() {
+  if (!ACCESS_TOKEN || !WABA_ID || !PHONE_NUMBER_ID) {
+    throw new Error("META_ACCESS_TOKEN, WABA_ID, and PHONE_NUMBER_ID are required to seed an account");
+  }
+
   // Create Account
   const account = await prisma.account.upsert({
     where: { phoneNumberId: PHONE_NUMBER_ID },
