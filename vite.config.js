@@ -8,11 +8,11 @@ export default defineConfig({
     open: true,
     proxy: {
       '/api': {
-        target: 'http://localhost:10000',
+        target: 'http://localhost:1000',
         changeOrigin: true,
       },
       '/socket.io': {
-        target: 'http://localhost:10000',
+        target: 'http://localhost:1000',
         ws: true,
       },
     },
