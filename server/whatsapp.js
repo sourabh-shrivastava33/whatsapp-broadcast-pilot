@@ -1,14 +1,19 @@
-import { fetchWithTimeout } from './utils.js';
-import { META_API_BASE_URL, META_API_VERSION } from './constants.js';
-import { logger } from './logger.js';
+import { fetchWithTimeout } from "./utils.js";
+import { META_API_BASE_URL, META_API_VERSION } from "./constants.js";
+import { logger } from "./logger.js";
+import dotenv from "dotenv";
 
+if (process.env.NODE_ENV !== "production") {
+  dotenv.config({ path: "../.env" });
+}
 /**
  * Sends a free-form text message via WhatsApp Cloud API.
  */
 export async function sendWhatsAppMessage({ account, to, body }) {
   try {
     const url = `${META_API_BASE_URL}/${META_API_VERSION}/${account.phoneNumberId}/messages`;
-    
+    const accessToken = process.env.META_ACCESS_TOKEN;
+
     const response = await fetchWithTimeout(url, {
       method: "POST",
       headers: {
@@ -42,7 +47,7 @@ export async function sendWhatsAppMessage({ account, to, body }) {
 export async function getWhatsAppMediaUrl({ account, mediaId }) {
   try {
     const url = `${META_API_BASE_URL}/${META_API_VERSION}/${mediaId}`;
-    
+
     const response = await fetchWithTimeout(url, {
       method: "GET",
       headers: {
