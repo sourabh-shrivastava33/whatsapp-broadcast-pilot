@@ -12,6 +12,12 @@ export class ApiError extends Error {
 }
 
 /** JSON API client bound to the signed-in user and active workspace. Throws ApiError with the server's message. */
+/** Message for a fetch that never got a response: offline, server down or starting, or blocked by CORS. */
+export function networkErrorMessage() {
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) return 'No internet connection. Check your network and try again.';
+  return "Couldn't reach the server. It may be starting up, so try again in a minute.";
+}
+
 export function useApi() {
   const { authFetch } = useAuth();
   return useCallback(async (path, { method = 'GET', body, raw } = {}) => {
@@ -19,7 +25,7 @@ export function useApi() {
     if (body !== undefined) { opts.headers['Content-Type'] = 'application/json'; opts.body = JSON.stringify(body); }
     let res;
     try { res = await authFetch(`${config.API_URL}${path}`, opts); }
-    catch { throw new ApiError('No internet connection. Check your network and try again.', 0, 'NETWORK'); }
+    catch { throw new ApiError(networkErrorMessage(), 0, 'NETWORK'); }
     if (raw) return res;
     if (res.status === 204) return null;
     const data = await res.json().catch(() => null);
@@ -37,7 +43,7 @@ export async function publicApi(path, { method = 'GET', body } = {}) {
       headers: { 'X-Requested-With': 'fetch', ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}) },
       body: body !== undefined ? JSON.stringify(body) : undefined,
     });
-  } catch { throw new ApiError('No internet connection. Check your network and try again.', 0, 'NETWORK'); }
+  } catch { throw new ApiError(networkErrorMessage(), 0, 'NETWORK'); }
   const data = await res.json().catch(() => null);
   if (!res.ok) throw new ApiError(data?.error || `Request failed (${res.status})`, res.status, data?.code, data?.details);
   return data;

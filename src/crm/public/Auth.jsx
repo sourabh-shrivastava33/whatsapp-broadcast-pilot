@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Link, Navigate, useNavigate, useSearchParams } from 'react-router-dom';
-import { APP_NAME, publicApi, Field } from '../lib';
+import { APP_NAME, publicApi, Field, networkErrorMessage } from '../lib';
 import { useAuth } from '../../contexts/AuthContext';
 import '../crm.css';
 import './public.css';
@@ -34,7 +34,7 @@ export function Login() {
       const r = await login(fd.get('email'), fd.get('password'));
       if (!r.success) return setState({ busy: false, error: r.error || 'Could not sign in' });
       nav(safeNext(params.get('next')));
-    } catch { setState({ busy: false, error: 'No internet connection. Check your network and try again.' }); }
+    } catch { setState({ busy: false, error: networkErrorMessage() }); }
   };
   return (
     <Frame title="Sign in">
@@ -64,7 +64,7 @@ export function Register() {
       const r = await register(fd.get('email'), fd.get('password'), fd.get('name'), fd.get('businessName'));
       if (!r.success) return setState({ busy: false, error: r.error || 'Could not create the account' });
       nav(params.get('next') ? safeNext(params.get('next')) : '/setup');
-    } catch { setState({ busy: false, error: 'No internet connection. Check your network and try again.' }); }
+    } catch { setState({ busy: false, error: networkErrorMessage() }); }
   };
   return (
     <Frame title="Create your free account">
