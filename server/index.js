@@ -33,24 +33,50 @@ import {
 import { initSocket, getIO } from "./socket.js";
 import { getWhatsAppMediaUrl } from "./whatsapp.js";
 import { getInboundOptInData } from "./leadOptIn.js";
+import { trackActivation } from "./modules/activation/activation.service.js";
 import authRoutes from "./modules/auth/auth.routes.js";
 import membershipRoutes from "./modules/membership/membership.routes.js";
 import { tenancyMiddleware } from "./middleware/tenancy.js";
 import { protect } from "./modules/auth/auth.middleware.js";
 import { requirePermission, requireRole, requireRoleAtLeast } from "./middleware/rbac.js";
 import { PERMISSIONS, ROLES } from "./constants/permissions.js";
+import { runAsTenant, runAsSystem } from "./context.js";
+import { errorHandler } from "./lib/http.js";
+import { verifyHmacSha256 } from "./lib/crypto.js";
+import { assertProductionConfig, API_URL } from "./config/env.js";
+import leadsRoutes from "./modules/leads/leads.routes.js";
+import tasksRoutes from "./modules/tasks/tasks.routes.js";
+import projectsRoutes from "./modules/projects/projects.routes.js";
+import formsRoutes from "./modules/forms/forms.routes.js";
+import integrationsRoutes from "./modules/integrations/integrations.routes.js";
+import publicRoutes from "./modules/public/public.routes.js";
+import inboxRoutes from "./modules/messaging/inbox.routes.js";
+import dashboardRoutes from "./modules/dashboard/dashboard.routes.js";
+import aiRoutes from "./modules/ai/ai.routes.js";
+import billingRoutes, { publicPlansHandler, razorpayWebhook } from "./modules/billing/billing.routes.js";
+import workspaceRoutes, { invitationRouter } from "./modules/workspace/workspace.routes.js";
+import demoRoutes, { demoCreateRouter } from "./modules/demo/demo.routes.js";
+import { processInboundMessage, processStatus } from "./modules/messaging/inbound.js";
+import { handleLeadgenChange } from "./modules/integrations/metaLeadAds.js";
 
 if (process.env.NODE_ENV !== "production") {
   dotenv.config({ path: '../.env' });
 }
 
 const IS_PRODUCTION = process.env.NODE_ENV === "production";
-const ALLOWED_ORIGIN = process.env.ALLOWED_ORIGIN || "http://localhost:3000";
+assertProductionConfig();
+// Comma-separated list of web origins allowed to call the API with credentials.
+const ALLOWED_ORIGINS = (process.env.ALLOWED_ORIGIN || "http://localhost:3000,http://localhost:5173")
+  .split(",").map((o) => o.trim().replace(/\/$/, "")).filter(Boolean);
 
 // prisma imported from ./db.js
 
 const app = express();
 app.set("trust proxy", 1); // Fix for express-rate-limit when using ngrok/proxies
+// Exact path matching so permission rules (regex on req.path) cannot be bypassed via case or trailing slash.
+app.set("case sensitive routing", true);
+app.set("strict routing", true);
+app.disable("x-powered-by");
 
 // ─── Security Headers (Helmet) ────────────────────────────────────
 app.use(
@@ -62,9 +88,9 @@ app.use(
 
 // ─── CORS ─────────────────────────────────────────────────────────
 const corsOptions = {
-  origin: IS_PRODUCTION ? ALLOWED_ORIGIN : "*",
+  origin: (origin, cb) => cb(null, !origin || ALLOWED_ORIGINS.includes(origin.replace(/\/$/, ""))),
   methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-  allowedHeaders: ["Content-Type", "Authorization", "X-Workspace-Id", "X-Correlation-Id"],
+  allowedHeaders: ["Content-Type", "Authorization", "X-Workspace-Id", "X-Correlation-Id", "X-Requested-With"],
   credentials: true,
 };
 app.use(cors(corsOptions));
@@ -72,17 +98,15 @@ app.use(cookieParser());
 
 const httpServer = http.createServer(app);
 const io = initSocket(httpServer, {
-  cors: {
-    origin: IS_PRODUCTION ? ALLOWED_ORIGIN : "*",
-    methods: ["GET", "POST"],
-  },
+  cors: { origin: ALLOWED_ORIGINS, methods: ["GET", "POST"], credentials: true },
 });
 
 // ─── Middleware ───────────────────────────────────────────────────
 
 // Correlation ID & Request Logger
 app.use((req, res, next) => {
-  req.correlationId = req.headers["x-correlation-id"] || crypto.randomUUID();
+  const incoming = String(req.headers["x-correlation-id"] || "");
+  req.correlationId = /^[A-Za-z0-9-]{8,64}$/.test(incoming) ? incoming : crypto.randomUUID();
   res.setHeader("X-Correlation-Id", req.correlationId);
 
   const start = Date.now();
@@ -110,10 +134,11 @@ const generalLimiter = rateLimit({
   message: { error: "Too many requests, please try again later." },
 });
 
-// Import worker AFTER io is initialized to avoid circular dependency
+// Queues. Workers run in this process unless RUN_WORKERS=false (then run `node workers.js` separately).
 import { broadcastQueue, incomingMessageQueue } from "./queue.js";
-import "./worker.js";
-import "./agentic/worker.js";
+if (process.env.RUN_WORKERS !== "false" && process.env.NODE_ENV !== "test") {
+  await import("./workers.js");
+}
 
 /** Broadcast limiter: 10 per 15 minutes (prevent runaway broadcast triggers) */
 const broadcastLimiter = rateLimit({
@@ -146,34 +171,16 @@ const PORT = process.env.PORT || 10000;
 // ============================================
 // Security: Webhook Signature Verification
 // ============================================
-const verifyMetaSignature = (req, res, buf, encoding) => {
-  const signature = req.headers["x-hub-signature-256"];
-  if (!signature) {
-    req.isMetaVerified = false;
-    return;
-  }
-
-  const appSecret = process.env.META_APP_SECRET;
-  if (!appSecret) {
-    console.warn(
-      "META_APP_SECRET not set, skipping signature verification (NOT SECURE)",
-    );
-    req.isMetaVerified = true;
-    return;
-  }
-
-  const elements = signature.split("=");
-  const signatureHash = elements[1];
-  const expectedHash = crypto
-    .createHmac("sha256", appSecret)
-    .update(buf)
-    .digest("hex");
-
-  req.isMetaVerified = signatureHash === expectedHash;
+// Meta webhooks: keep the raw body and verify X-Hub-Signature-256 (constant-time). Fails closed.
+const captureRawBody = (req, res, buf) => {
+  if (req.originalUrl.startsWith("/api/webhooks")) req.rawBody = Buffer.from(buf);
 };
 
-app.use(express.json({ verify: verifyMetaSignature }));
-app.use("/uploads", express.static("uploads"));
+// Razorpay webhook needs the exact raw bytes.
+app.post("/api/billing/webhook/razorpay", express.raw({ type: "*/*", limit: "1mb" }), (req, res, next) =>
+  Promise.resolve(razorpayWebhook(req, res)).catch(next));
+
+app.use(express.json({ verify: captureRawBody, limit: "2mb" }));
 
 // ============================================
 // Media Storage Configuration
@@ -186,13 +193,11 @@ app.use("/uploads", express.static("uploads"));
 const supabaseUrl = process.env.SUPABASE_URL;
 const supabaseKey = process.env.SUPABASE_SECRET_KEY; // Use Secret Key for backend
 
-if (!supabaseUrl || !supabaseKey) {
-  console.error("❌ CRITICAL: Supabase credentials missing in .env");
-} else {
-  console.log(`☁️ Supabase Cloud Storage Initialized: ${supabaseUrl}`);
-}
-
-const supabase = createClient(supabaseUrl, supabaseKey);
+// File storage is optional: without Supabase credentials, uploads return 503 with a clear message.
+const supabase = supabaseUrl && supabaseKey ? createClient(supabaseUrl, supabaseKey) : null;
+if (!supabase) console.warn("⚠️  File storage (Supabase) not configured: media uploads are disabled.");
+const requireStorage = (req, res, next) =>
+  supabase ? next() : res.status(503).json({ error: "File uploads are not configured on this server yet.", code: "STORAGE_NOT_CONFIGURED" });
 
 const storage = multer.memoryStorage(); // Stream directly to memory
 
@@ -213,7 +218,11 @@ app.get("/", (req, res) => {
   });
 });
 
-app.use("/api/auth", authRoutes);
+// ─── Public (unauthenticated) endpoints ───────────────────────────
+app.use("/api/public", publicRoutes);
+app.get("/api/plans", publicPlansHandler);
+app.use("/api/invitations", invitationRouter);
+app.use("/api/demo-workspace", protect, demoCreateRouter);
 
 // ─── RBAC Route Permission Map ─────────────────────────────────────
 // Maps route patterns to required permissions by HTTP method.
@@ -291,7 +300,7 @@ app.use("/api/auth", authRoutes);
 // Apply protection, tenancy, and RBAC to all API routes
 app.use("/api", (req, res, next) => {
   // Skip protection for public endpoints
-  if (req.path === '/health' || req.path.startsWith('/webhooks')) {
+  if (req.path === '/health' || req.path === '/webhooks' || req.path.startsWith('/billing/webhook/')) {
     return next();
   }
   protect(req, res, () => {
@@ -313,25 +322,27 @@ app.use("/api", (req, res, next) => {
 
 // ─── Module Routes (protected by upstream auth + tenancy + RBAC) ───
 app.use("/api/members", membershipRoutes);
+app.use("/api/leads", leadsRoutes);
+app.use("/api/tasks", tasksRoutes);
+app.use("/api/projects", projectsRoutes);
+app.use("/api/forms", formsRoutes);
+app.use("/api/integrations", integrationsRoutes);
+app.use("/api/inbox", inboxRoutes);
+app.use("/api/dashboard", dashboardRoutes);
+app.use("/api/ai", aiRoutes);
+app.use("/api/billing", billingRoutes);
+app.use("/api/workspace", workspaceRoutes);
+app.use("/api/demo", demoRoutes);
 
 
 
 app.get("/api/health", async (req, res) => {
   try {
     // Basic DB check to ensure connectivity
-    await prisma.$queryRaw`SELECT 1`;
-    res.json({ 
-      status: "healthy", 
-      database: "connected",
-      uptime: process.uptime(),
-      memoryUsage: process.memoryUsage()
-    });
+    await basePrisma.$queryRaw`SELECT 1`;
+    res.json({ status: "healthy" });
   } catch (error) {
-    res.status(503).json({ 
-      status: "unhealthy", 
-      database: "disconnected", 
-      error: error.message 
-    });
+    res.status(503).json({ status: "unhealthy" });
   }
 });
 
@@ -339,11 +350,26 @@ app.get("/api/health", async (req, res) => {
 // Media API
 // ============================================
 
-app.post("/api/media/upload", upload.single("file"), async (req, res) => {
+// Allowed upload types, checked by file signature (magic bytes), not the client-declared type.
+const SNIFF = [
+  { mime: "image/jpeg", ext: ".jpg", test: (b) => b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff },
+  { mime: "image/png", ext: ".png", test: (b) => b.slice(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])) },
+  { mime: "image/webp", ext: ".webp", test: (b) => b.slice(0, 4).toString() === "RIFF" && b.slice(8, 12).toString() === "WEBP" },
+  { mime: "application/pdf", ext: ".pdf", test: (b) => b.slice(0, 5).toString() === "%PDF-" },
+  { mime: "video/mp4", ext: ".mp4", test: (b) => b.slice(4, 8).toString() === "ftyp" },
+];
+export const sniffFile = (buf) => SNIFF.find((s) => buf && buf.length > 12 && s.test(buf)) || null;
+
+app.post("/api/media/upload", requireStorage, upload.single("file"), async (req, res) => {
   const { correlationId } = req;
   if (!req.file) {
     return sendError(res, null, "No file uploaded", 400, { correlationId });
   }
+  const sniffed = sniffFile(req.file.buffer);
+  if (!sniffed) {
+    return res.status(415).json({ error: "Upload a JPG, PNG, WebP, PDF or MP4 file.", code: "UNSUPPORTED_FILE" });
+  }
+  req.file.mimetype = sniffed.mime;
 
   try {
     const file = req.file;
@@ -362,8 +388,9 @@ app.post("/api/media/upload", upload.single("file"), async (req, res) => {
       return sendSuccess(res, existingMedia);
     }
 
-    const fileExt = path.extname(file.originalname);
-    const fileName = `${Date.now()}-${Math.round(Math.random() * 1e9)}${fileExt}`;
+    // Tenant-prefixed, unguessable object key. Files in this bucket are public marketing collateral
+    // (brochures, project photos) shared with buyers; customer documents must not be uploaded here.
+    const fileName = `${req.workspaceId}/${crypto.randomUUID()}${sniffed.ext}`;
 
     // 2. Upload to Supabase 'media' bucket
     const { data: uploadData, error: uploadError } = await supabase.storage
@@ -399,7 +426,7 @@ app.post("/api/media/upload", upload.single("file"), async (req, res) => {
         filename: fileName,
         type: type,
         size: file.size,
-        tags: tags ? (typeof tags === "string" ? JSON.parse(tags) : tags) : [],
+        tags: (() => { try { return tags ? (typeof tags === "string" ? JSON.parse(tags) : tags) : []; } catch { return []; } })(),
         campaign: campaign || null,
         language: language || null,
         purpose: purpose || null,
@@ -649,12 +676,29 @@ app.delete("/api/media/:id", async (req, res) => {
   }
 });
 
-app.get("/api/media/:filename", (req, res) => {
-  const filePath = path.join(process.cwd(), "uploads", req.params.filename);
-  if (fs.existsSync(filePath)) {
-    res.sendFile(filePath);
-  } else {
-    res.status(404).json({ error: "File not found" });
+// Media proxy for Meta CDN URLs (registered before any /api/media/:id route).
+// Only Meta-owned hosts are allowed, so the stored access token can never be sent elsewhere.
+const META_MEDIA_HOSTS = [/\.fbsbx\.com$/, /\.whatsapp\.net$/, /\.fbcdn\.net$/, /^graph\.facebook\.com$/];
+app.get("/api/media-proxy", requirePermission(PERMISSIONS.INBOX_VIEW), async (req, res) => {
+  try {
+    const { url, accountId } = req.query;
+    let parsed;
+    try { parsed = new URL(String(url)); } catch { return res.status(400).json({ error: "Invalid URL" }); }
+    if (parsed.protocol !== "https:" || !META_MEDIA_HOSTS.some((re) => re.test(parsed.hostname))) {
+      return res.status(400).json({ error: "Only WhatsApp media links can be proxied" });
+    }
+    const account = await prisma.account.findUnique({ where: { id: String(accountId || "") } });
+    if (!account) return res.status(404).json({ error: "Account not found" });
+    const response = await fetchWithTimeout(parsed.toString(), { headers: { Authorization: `Bearer ${account.accessToken}` }, redirect: "error" }, 20000);
+    if (!response.ok) return res.status(502).json({ error: "Could not load media from WhatsApp" });
+    const len = Number(response.headers.get("content-length") || 0);
+    if (len > 25 * 1024 * 1024) return res.status(413).json({ error: "Media too large" });
+    res.setHeader("Content-Type", response.headers.get("content-type") || "application/octet-stream");
+    res.setHeader("Cache-Control", "private, max-age=300");
+    res.send(Buffer.from(await response.arrayBuffer()));
+  } catch (error) {
+    logger.warn(`Media proxy error: ${error.message}`);
+    res.status(502).json({ error: "Could not load media" });
   }
 });
 
@@ -667,6 +711,7 @@ app.get("/api/media/:filename", (req, res) => {
 app.get("/api/audit-logs", async (req, res) => {
   try {
     const logs = await prisma.auditLog.findMany({
+      where: { workspaceId: req.workspaceId },
       orderBy: { createdAt: "desc" },
       take: 100,
     });
@@ -987,11 +1032,14 @@ app.post("/api/meta/sync-templates", async (req, res) => {
             where: { metaTemplateId: metaTpl.id }
           });
 
+          if (existingTpl && existingTpl.workspaceId !== req.workspaceId) {
+            // Never re-parent another workspace's template.
+            continue;
+          }
           if (existingTpl) {
-            await basePrisma.template.update({
+            await prisma.template.update({
               where: { metaTemplateId: metaTpl.id },
               data: {
-                workspaceId: req.headers['x-workspace-id'], // Claim/Move template to current workspace
                 name: metaTpl.name,
                 status,
                 category: metaTpl.category,
@@ -1059,15 +1107,31 @@ app.post("/api/meta/sync-account", async (req, res) => {
       where: { phoneNumberId },
     });
 
+    if (!phoneNumberId || !accessToken) {
+      return res.status(400).json({ error: "phoneNumberId and accessToken are required" });
+    }
+    // Never move a number that belongs to another workspace.
+    if (existingGlobal && existingGlobal.workspaceId !== req.workspaceId) {
+      return res.status(409).json({
+        error: "This WhatsApp number is already connected to another workspace. Disconnect it there first.",
+        code: "NUMBER_IN_OTHER_WORKSPACE",
+      });
+    }
+    // Prove the caller's token controls this phone number before storing it.
+    const probe = await fetchWithTimeout(
+      `${META_API_BASE_URL}/${META_API_VERSION}/${encodeURIComponent(phoneNumberId)}?fields=id,display_phone_number`,
+      { headers: { Authorization: `Bearer ${accessToken}` } }, 10000,
+    );
+    const probeData = await probe.json().catch(() => ({}));
+    if (!probe.ok || probeData.id !== phoneNumberId) {
+      return res.status(400).json({ error: "This access token cannot access that phone number", code: "TOKEN_MISMATCH" });
+    }
+
     let account;
     if (existingGlobal) {
-      // 2. If it exists globally, we UPDATE it to the current workspace
-      // Security note: In a real production app, we'd check if the user has permission to 'move' this number.
-      // For this pilot, discovery/sync implies ownership of the Meta token.
-      account = await basePrisma.account.update({
+      account = await prisma.account.update({
         where: { phoneNumberId },
         data: {
-          workspaceId: req.headers['x-workspace-id'], // Force move to current workspace
           displayName: verifiedName || displayPhoneNumber,
           accessToken,
           businessLabel: wabaName || "",
@@ -1093,9 +1157,10 @@ app.post("/api/meta/sync-account", async (req, res) => {
         },
       });
     }
+    trackActivation(req.workspaceId, "FIRST_WHATSAPP_CONNECTION", req.user.id);
     res.status(201).json(sanitizeAccount(account));
   } catch (error) {
-    res.status(500).json({ error: error.message || "Account sync failed" });
+    return sendError(res, error, "Account sync failed", 500, { correlationId: req.correlationId });
   }
 });
 
@@ -1450,7 +1515,7 @@ app.post("/api/contacts", async (req, res) => {
       return res.status(400).json({ error: "Valid phone number required" });
 
     const contact = await prisma.contact.upsert({
-      where: { phone },
+      where: { workspaceId_phone: { workspaceId: req.workspaceId, phone } },
       update: { name, tags, notes },
       create: { name, phone, tags, notes },
     });
@@ -2163,7 +2228,7 @@ app.get("/api/broadcasts/:id", async (req, res) => {
     const broadcast = await prisma.broadcast.findUnique({
       where: { id: req.params.id },
       include: {
-        account: true,
+        account: { select: { id: true, displayName: true, displayPhoneNumber: true, phoneNumberId: true, qualityRating: true } },
         template: true,
         messages: {
           include: { contact: true },
@@ -2246,6 +2311,16 @@ app.post("/api/broadcasts", broadcastLimiter, async (req, res) => {
       return res.status(400).json({
         error: "templateId and a non-empty contactIds array are required.",
       });
+    }
+
+    const ownedCount = await prisma.contact.count({ where: { id: { in: contactIds } } });
+    if (ownedCount !== new Set(contactIds).size) {
+      return res.status(400).json({ error: "Some recipients do not exist in this workspace." });
+    }
+    // Opted-out and blocked contacts are never messaged.
+    const blocked = await prisma.contact.count({ where: { id: { in: contactIds }, OR: [{ optInStatus: "opted_out" }, { isBlocklisted: true }] } });
+    if (blocked) {
+      return res.status(400).json({ error: `${blocked} recipient(s) opted out or are blocked. Remove them and try again.` });
     }
 
     // ── Load all active accounts ───────────────────────────────────
@@ -2355,210 +2430,7 @@ app.get("/api/accounts", async (req, res) => {
 // Inbox API
 // ============================================
 
-app.get("/api/inbox", async (req, res) => {
-  try {
-    const contacts = await prisma.contact.findMany({
-      where: { lastMessageAt: { not: null } },
-      include: {
-        chatMessages: {
-          orderBy: { timestamp: "desc" },
-          take: 1,
-        },
-      },
-      orderBy: { lastMessageAt: "desc" },
-    });
-
-    const now = new Date();
-    const processed = contacts.map((c) => {
-      const lastReply = c.lastReplyAt ? new Date(c.lastReplyAt) : null;
-      const isWindowOpen = lastReply && now - lastReply < 24 * 60 * 60 * 1000;
-
-      return {
-        ...c,
-        isWindowOpen,
-        category: lastReply ? "replied" : "broadcast_only",
-      };
-    });
-
-    res.json(processed);
-  } catch (error) {
-    res.status(500).json({ error: "Fetch inbox failed" });
-  }
-});
-
-app.get("/api/inbox/:contactId", async (req, res) => {
-  try {
-    const contact = await prisma.contact.findUnique({
-      where: { id: req.params.contactId },
-    });
-
-    if (!contact) return res.status(404).json({ error: "Contact not found" });
-
-    const messages = await prisma.chatMessage.findMany({
-      where: { contactId: req.params.contactId },
-      orderBy: { timestamp: "asc" },
-    });
-
-    const now = new Date();
-    const lastReply = contact.lastReplyAt
-      ? new Date(contact.lastReplyAt)
-      : null;
-    const isWindowOpen = lastReply && now - lastReply < 24 * 60 * 60 * 1000;
-
-    // Reset unread count
-    await prisma.contact.update({
-      where: { id: req.params.contactId },
-      data: { unreadCount: 0 },
-    });
-
-    res.json({
-      messages,
-      isWindowOpen,
-      lastReplyAt: contact.lastReplyAt,
-    });
-  } catch (error) {
-    res.status(500).json({ error: "Fetch messages failed" });
-  }
-});
-
-app.post(
-  "/api/inbox/:contactId/send",
-  upload.single("file"),
-  async (req, res) => {
-    try {
-      const { contactId } = req.params;
-      const { text, accountId, type = "text" } = req.body;
-      const file = req.file;
-
-      const contact = await prisma.contact.findUnique({
-        where: { id: contactId },
-      });
-      if (!contact) return res.status(404).json({ error: "Contact not found" });
-
-      // ENFORCE ACCOUNT PINNING: Use contact's lastAccountId if available to prevent identity leakage
-      const effectiveAccountId = contact.lastAccountId || accountId;
-      const account = await prisma.account.findUnique({
-        where: { id: effectiveAccountId },
-      });
-
-      if (!account)
-        return res
-          .status(404)
-          .json({ error: "Account not found or not mapped to this contact" });
-
-      // Meta Policy Check: 24h Window
-      const now = new Date();
-      const lastReply = contact.lastReplyAt
-        ? new Date(contact.lastReplyAt)
-        : null;
-      const isWindowOpen = lastReply && now - lastReply < 24 * 60 * 60 * 1000;
-
-      if (!isWindowOpen) {
-        return res.status(403).json({
-          error: "META_POLICY_VIOLATION",
-          message:
-            "Customer Service Window closed. You can only send a template message to this user.",
-        });
-      }
-
-      let metaPayload = {
-        messaging_product: "whatsapp",
-        to: contact.phone,
-      };
-
-      let mediaUrl = null;
-      let messageType = type;
-      let metaMediaId = null;
-
-      if (file) {
-        const fileUrl = `${req.protocol}://${req.get("host")}/uploads/${file.filename}`;
-        mediaUrl = fileUrl;
-
-        // Determine Meta message type
-        if (file.mimetype.startsWith("image/")) messageType = "image";
-        else if (file.mimetype.startsWith("video/")) messageType = "video";
-        else if (file.mimetype.startsWith("audio/")) messageType = "audio";
-        else messageType = "document";
-
-        // PREFERRED: Upload to Meta to get an ID (works for localhost/non-public files)
-        try {
-          console.log(
-            `📤 Uploading message media to Meta for ${contact.phone}...`,
-          );
-          metaMediaId = await uploadMessageMediaToMeta(
-            file,
-            account.accessToken,
-            account.phoneNumberId,
-          );
-
-          metaPayload.type = messageType;
-          metaPayload[messageType] = { id: metaMediaId };
-        } catch (uploadErr) {
-          console.warn(
-            "⚠️ Meta Upload failed, falling back to link (requires public URL):",
-            uploadErr.message,
-          );
-          metaPayload.type = messageType;
-          metaPayload[messageType] = { link: fileUrl };
-        }
-
-        if (messageType === "document")
-          metaPayload.document.filename = file.originalname;
-        if (text && messageType !== "audio")
-          metaPayload[messageType].caption = text;
-      } else {
-        metaPayload.type = "text";
-        metaPayload.text = { body: text };
-      }
-
-      // Send via Meta API
-      const response = await fetchWithTimeout(
-        `${META_API_BASE_URL}/${META_API_VERSION}/${account.phoneNumberId}/messages`,
-        {
-          method: "POST",
-          headers: {
-            Authorization: `Bearer ${account.accessToken}`,
-            "Content-Type": "application/json",
-          },
-          body: JSON.stringify(metaPayload),
-        },
-      );
-
-      const metaData = await response.json();
-      if (!response.ok)
-        throw new Error(metaData.error?.message || "Meta API Error");
-
-      // Store in DB
-      const message = await prisma.chatMessage.create({
-        data: {
-          contactId: contact.id,
-          accountId: account.id,
-          fromMe: true,
-          type: messageType,
-          body: text || (file ? `[${messageType.toUpperCase()}]` : ""),
-          mediaUrl: mediaUrl,
-          metaMessageId: metaData.messages?.[0]?.id,
-        },
-      });
-
-      await prisma.contact.update({
-        where: { id: contactId },
-        data: { lastMessageAt: new Date() },
-      });
-
-      // Notify UI via WebSocket
-      io.emit("new_message", {
-        message,
-        contact: contact, // Minimal update
-      });
-
-      res.json(message);
-    } catch (error) {
-      console.error("Send message error:", error);
-      res.status(500).json({ error: error.message });
-    }
-  },
-);
+// Inbox routes live in modules/messaging/inbox.routes.js
 
 // Webhook Management API
 // ============================================
@@ -2569,8 +2441,8 @@ app.get("/api/webhook-settings", async (req, res) => {
     if (!settings) {
       settings = await prisma.webhookSetting.create({
         data: {
-          url: "",
-          verifyToken: "whatsapp_broadcast_crm_token",
+          url: `${API_URL()}/api/webhooks`,
+          verifyToken: crypto.randomBytes(16).toString("hex"),
           isActive: true,
         },
       });
@@ -2583,14 +2455,14 @@ app.get("/api/webhook-settings", async (req, res) => {
 
 app.post("/api/webhook-settings", async (req, res) => {
   try {
-    const { url, verifyToken, subscriptions, isActive } = req.body;
+    // The callback URL and verify token are platform-controlled; tenants cannot redirect webhooks.
+    const { subscriptions, isActive } = req.body;
     let settings = await prisma.webhookSetting.findFirst();
 
     const data = {
-      url,
-      verifyToken,
-      subscriptions,
-      isActive,
+      url: `${API_URL()}/api/webhooks`,
+      subscriptions: typeof subscriptions === "string" ? subscriptions.slice(0, 200) : undefined,
+      isActive: typeof isActive === "boolean" ? isActive : undefined,
       lastSyncAt: new Date(),
     };
 
@@ -2600,206 +2472,65 @@ app.post("/api/webhook-settings", async (req, res) => {
         data,
       });
     } else {
-      settings = await prisma.webhookSetting.create({ data });
+      settings = await prisma.webhookSetting.create({ data: { ...data, verifyToken: crypto.randomBytes(16).toString("hex") } });
     }
 
     res.json(settings);
   } catch (error) {
-    res.status(500).json({ error: error.message });
+    return sendError(res, error, "Could not save webhook settings", 500, { correlationId: req.correlationId });
   }
 });
 
+/**
+ * Subscribe this workspace's WhatsApp Business Accounts to the platform's Meta app so their
+ * messages reach our webhook. The app-level callback URL is configured once by the platform
+ * operator (see docs/DEPLOYMENT.md), never by a tenant.
+ */
 app.post("/api/webhook-settings/meta-sync", async (req, res) => {
   try {
-    const settings = await prisma.webhookSetting.findFirst();
-    const url = settings?.url;
-    const verifyToken = settings?.verifyToken;
-    const appId = process.env.META_APP_ID;
-    const appSecret = process.env.META_APP_SECRET;
-
-    if (!appId || !appSecret || !url) {
-      return res
-        .status(400)
-        .json({ error: "Configuration missing. Check .env and Webhook URL." });
+    if (!process.env.META_APP_SECRET) {
+      return res.status(503).json({ error: "The WhatsApp webhook is not configured on the server yet (META_APP_SECRET)." });
     }
-
-    io.emit("sync_status", {
-      status: "processing",
-      message: "Contacting Meta Cloud API...",
-    });
-
-    const appAccessToken = `${appId}|${appSecret}`;
-    const systemToken = process.env.META_ACCESS_TOKEN || appAccessToken;
-
-    io.emit("sync_status", {
-      status: "processing",
-      message: "Configuring App Webhook URL...",
-    });
-
-    // 1. Configure App Webhook (Requires App Token or System User Token)
-    // Intelligent Fallback Logic
-    const professionalFields = [
-      "messages",
-      "message_echoes",
-      "message_deliveries",
-      "message_reads",
-      "template_status",
-    ];
-    const minimalFields = ["messages", "template_status"];
-
-    let subscriptionSuccess = false;
-    let subscriptionData = null;
-
-    // Try Professional Tier first
-    const professionalUrl = `${META_API_BASE_URL}/${META_API_VERSION}/${appId}/subscriptions?access_token=${systemToken}`;
-    const professionalRes = await fetchWithTimeout(professionalUrl, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        object: "whatsapp_business_account",
-        callback_url: url,
-        verify_token: verifyToken,
-        fields: professionalFields,
-        include_values: true,
-      }),
-    });
-
-    subscriptionData = await professionalRes.json();
-
-    if (professionalRes.ok) {
-      subscriptionSuccess = true;
-      console.log("✅ Subscribed to Professional Tier fields");
-    } else {
-      console.warn(
-        "⚠️ Professional Tier failed, falling back to Minimal Tier...",
-        subscriptionData.error?.message,
-      );
-      io.emit("sync_status", {
-        status: "processing",
-        message: "Retrying with Compatibility Mode...",
-      });
-
-      const minimalRes = await fetchWithTimeout(professionalUrl, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          object: "whatsapp_business_account",
-          callback_url: url,
-          verify_token: verifyToken,
-          fields: minimalFields,
-          include_values: true,
-        }),
-      });
-
-      subscriptionData = await minimalRes.json();
-      if (minimalRes.ok) {
-        subscriptionSuccess = true;
-        console.log("✅ Subscribed to Minimal Tier fields");
-      }
-    }
-
-    if (!subscriptionSuccess) {
-      console.error(
-        "❌ Meta App Subscription Failed. Full Response:",
-        JSON.stringify(subscriptionData, null, 2),
-      );
-      io.emit("sync_status", {
-        status: "error",
-        message:
-          subscriptionData.error?.message ||
-          `Meta API Error (${subscriptionData.error?.code || "No code"})`,
-      });
-      throw new Error(
-        `Meta App Subscription Failed: ${subscriptionData.error?.message || JSON.stringify(subscriptionData.error) || "Unknown Error"}`,
-      );
-    }
-
-    io.emit("sync_status", {
-      status: "processing",
-      message: "Subscribing active accounts...",
-    });
-
-    // 2. Subscribe active WABAs (Requires Account Tokens)
-    const activeAccounts = await prisma.account.findMany({
-      where: { isActive: true, isArchived: false },
-    });
-
+    io.emit("sync_status", { status: "processing", message: "Subscribing your WhatsApp accounts..." });
+    const activeAccounts = await prisma.account.findMany({ where: { isActive: true, isArchived: false, NOT: { accountMode: "DEMO" } } });
+    const results = [];
     for (const acc of activeAccounts) {
-      if (acc.wabaId && acc.accessToken) {
-        await fetch(
-          `${META_API_BASE_URL}/${META_API_VERSION}/${acc.wabaId}/subscribed_apps`,
-          {
-            method: "POST",
-            headers: { Authorization: `Bearer ${acc.accessToken}` },
-          },
-        );
-      }
+      if (!acc.wabaId) { results.push({ accountId: acc.id, ok: false, error: "Missing WABA id" }); continue; }
+      const r = await fetchWithTimeout(`${META_API_BASE_URL}/${META_API_VERSION}/${acc.wabaId}/subscribed_apps`, {
+        method: "POST", headers: { Authorization: `Bearer ${acc.accessToken}` },
+      }, 15000);
+      const d = await r.json().catch(() => ({}));
+      results.push({ accountId: acc.id, ok: r.ok, error: r.ok ? null : d.error?.message || `HTTP ${r.status}` });
     }
-
-    await prisma.webhookSetting.update({
-      where: { id: settings.id },
-      data: {
-        lastSyncAt: new Date(),
-        metaStatus: "synchronized",
-        metaError: null,
-      },
-    });
-
-    io.emit("sync_status", {
-      status: "success",
-      message: "All systems synchronized with Meta.",
-    });
-    res.json({ success: true, message: "Synchronized with Meta Cloud API." });
-  } catch (error) {
-    io.emit("sync_status", { status: "error", message: error.message });
-    console.error("Meta Sync Error:", error.message);
+    const failed = results.filter((r) => !r.ok);
     const settings = await prisma.webhookSetting.findFirst();
     if (settings) {
       await prisma.webhookSetting.update({
         where: { id: settings.id },
-        data: { metaStatus: "sync_failed", metaError: error.message },
+        data: { lastSyncAt: new Date(), metaStatus: failed.length ? "sync_failed" : "synchronized", metaError: failed[0]?.error || null },
       });
     }
-    res.status(500).json({ error: error.message });
+    io.emit("sync_status", { status: failed.length ? "error" : "success", message: failed.length ? `${failed.length} account(s) could not be subscribed` : "Your WhatsApp accounts are subscribed." });
+    res.status(failed.length ? 502 : 200).json({ success: !failed.length, results });
+  } catch (error) {
+    return sendError(res, error, "Meta sync failed", 500, { correlationId: req.correlationId });
   }
 });
 
+/** Checks that this server's own webhook endpoint answers Meta's verification handshake. */
 app.post("/api/webhook-settings/test", async (req, res) => {
   try {
-    const { url, verifyToken } = req.body;
-    if (!url) return res.status(400).json({ error: "URL is required" });
-
-    // Simulate Meta's verification challenge
-    const challenge = Math.random().toString(36).substring(7);
-    const testUrl = `${url}${url.includes('?') ? '&' : '?'}hub.mode=subscribe&hub.verify_token=${verifyToken}&hub.challenge=${challenge}`;
-
-    console.log(`[WebhookTest] Initiating challenge-response handshake to: ${testUrl}`);
-
-    const response = await fetchWithTimeout(testUrl, {}, 60000);
-    const result = await response.text();
-
-    if (!response.ok) {
-      console.error(`Webhook test failed with status ${response.status}: ${result.substring(0, 100)}`);
-    }
-
-    if (response.ok && result === challenge) {
-      await prisma.webhookSetting.updateMany({
-        data: { healthStatus: "healthy" },
-      });
-      res.json({ success: true, message: "Webhook verified successfully!" });
-    } else {
-      await prisma.webhookSetting.updateMany({
-        data: { healthStatus: "failing" },
-      });
-      res.status(400).json({
-        success: false,
-        message:
-          "Verification failed. URL did not return the expected challenge.",
-        received: result,
-      });
-    }
+    const settings = await prisma.webhookSetting.findFirst();
+    if (!settings?.verifyToken) return res.status(400).json({ error: "Save webhook settings first" });
+    const challenge = crypto.randomBytes(8).toString("hex");
+    const url = `${API_URL()}/api/webhooks?hub.mode=subscribe&hub.verify_token=${encodeURIComponent(settings.verifyToken)}&hub.challenge=${challenge}`;
+    const response = await fetchWithTimeout(url, { redirect: "error" }, 15000);
+    const ok = response.ok && (await response.text()) === challenge;
+    await prisma.webhookSetting.update({ where: { id: settings.id }, data: { healthStatus: ok ? "healthy" : "failing" } });
+    if (ok) return res.json({ success: true, message: "Webhook endpoint verified." });
+    res.status(400).json({ success: false, message: "The webhook endpoint did not return the expected challenge." });
   } catch (error) {
-    res.status(500).json({ error: "Connection error: " + error.message });
+    res.status(502).json({ success: false, message: "Could not reach the webhook endpoint." });
   }
 });
 
@@ -2903,369 +2634,127 @@ app.get("/api/stats/broadcast-activity", async (req, res) => {
 // Webhooks
 // ============================================
 
-// Updated verification endpoint to check against DB token
+// Meta webhook verification handshake (platform token or a workspace's token).
 app.get("/api/webhooks", async (req, res) => {
   const mode = req.query["hub.mode"];
-  const token = req.query["hub.verify_token"];
-  const challenge = req.query["hub.challenge"];
-
-  // Search for the specific token in our database for any workspace
-  const settings = await prisma.webhookSetting.findFirst({
-    where: { verifyToken: token }
-  });
-  
-  const validToken = settings?.verifyToken || process.env.WEBHOOK_VERIFY_TOKEN;
-
-  if (mode === "subscribe" && token === validToken) {
-    console.log("Webhook verified successfully!");
-    res.status(200).send(challenge);
-  } else {
-    res.sendStatus(403);
-  }
+  const token = String(req.query["hub.verify_token"] || "");
+  const challenge = String(req.query["hub.challenge"] || "");
+  if (mode !== "subscribe" || token.length < 16) return res.sendStatus(403);
+  const platformOk = process.env.WEBHOOK_VERIFY_TOKEN && token === process.env.WEBHOOK_VERIFY_TOKEN;
+  const settings = platformOk ? null : await basePrisma.webhookSetting.findFirst({ where: { verifyToken: token } });
+  if (platformOk || settings) return res.status(200).type("text/plain").send(challenge.slice(0, 200));
+  res.sendStatus(403);
 });
 
-// Main webhook handler
+/**
+ * Meta webhook receiver. Signature is verified on the raw body; each change is routed to the
+ * owning workspace and processed inside that tenant's context. Processing is idempotent on the
+ * Meta message id, so Meta's retries are safe.
+ */
 app.post("/api/webhooks", async (req, res) => {
+  if (!process.env.META_APP_SECRET) {
+    logger.warn("[Webhook] META_APP_SECRET not configured: rejecting webhook");
+    return res.status(503).send("Webhook not configured");
+  }
+  if (!verifyHmacSha256(req.rawBody, req.headers["x-hub-signature-256"], process.env.META_APP_SECRET)) {
+    logger.warn("[Webhook] Rejected invalid signature", { ip: req.ip });
+    return res.status(401).send("Invalid signature");
+  }
+  const body = req.body || {};
   try {
-    const { body } = req;
-
-    // Reject if production and signature is missing or invalid
-    if (IS_PRODUCTION && req.isMetaVerified === false) {
-      console.warn(`[Webhook] Rejected invalid signature from IP: ${req.ip}`);
-      return res.status(401).send("Invalid signature");
-    }
-
-    if (body.object === "whatsapp_business_account") {
-      for (const entry of body.entry) {
-        for (const change of entry.changes) {
-          const { value, field } = change;
-          const phoneNumberId = value.metadata?.phone_number_id;
-          let account = null;
-
-          if (phoneNumberId) {
-            account = await prisma.account.findUnique({
-              where: { phoneNumberId },
-            });
-          }
-
-          // 1. Handle Account Quality Updates
-          if (field === "phone_number_quality_update") {
-            const displayPhone = value.display_phone_number;
-            const event = value.event; // e.g. FLAGGED, UNFLAGGED, etc. (Or GREEN, YELLOW, RED if provided)
-
-            // Meta typically sends the actual quality rating in event or quality property depending on the payload.
-            // Some payloads: { event: "FLAGGED", current_limit: "TIER_10K" } or { quality: "RED" }
-            const newQuality = value.current_limit
-              ? value.event
-              : value.quality || "UNKNOWN";
-
-            if (displayPhone) {
-              const account = await prisma.account.findFirst({
-                where: { displayPhoneNumber: displayPhone },
-              });
-              if (account) {
-                const updatedAccount = await prisma.account.update({
-                  where: { id: account.id },
-                  data: { qualityRating: newQuality },
-                });
-                await logAction(
-                  "ACCOUNT_QUALITY_UPDATE",
-                  "Account",
-                  account.id,
-                  { newQuality, rawValue: value },
-                );
-                io.emit("account_health_updated", {
-                  accountId: account.id,
-                  qualityRating: newQuality,
-                  event,
-                });
-              }
-            }
-          }
-
-          // 2. Handle Status Updates (sent, delivered, read, failed)
-          const STATUS_LEVELS = { failed: -1, sent: 1, delivered: 2, read: 3 };
-
-          if (value.statuses) {
-            for (const statusObj of value.statuses) {
-              const { id: metaId, status, recipient_id } = statusObj;
-
-              // Update MessageLog
-              const messageLog = await prisma.messageLog.findUnique({
-                where: { metaMessageId: metaId },
-                include: { broadcast: true },
-              });
-
-              if (messageLog) {
-                const currentLevel = STATUS_LEVELS[messageLog.status] || 0;
-                const newLevel = STATUS_LEVELS[status] || 0;
-
-                if (newLevel > currentLevel) {
-                  await prisma.messageLog.update({
-                    where: { id: messageLog.id },
-                    data: { status },
-                  });
-                }
-
-                // Notify UI via Socket.io
-                io.emit("message_status_update", {
-                  messageId: messageLog.id,
-                  broadcastId: messageLog.broadcastId,
-                  status,
-                  metaId,
-                  recipient: recipient_id,
-                });
-              }
-
-              // Also update status in ChatMessage if found
-              await prisma.chatMessage.updateMany({
-                where: { metaMessageId: metaId },
-                data: {
-                  body:
-                    status === "failed"
-                      ? `[Failed] ${statusObj.errors?.[0]?.message}`
-                      : undefined,
-                },
-              });
-            }
-          }
-
-          // 2. Handle Incoming Messages
-          if (value.messages) {
-            for (const msg of value.messages) {
-              const { type, text, image, id: metaId } = msg;
-              const phone = normalizePhone(msg.from);
-              const correlationId = crypto.randomUUID();
-
-              // Idempotency Check: Don't process the same Meta Message ID twice
-              const existingMsg = await prisma.chatMessage.findUnique({
-                where: { metaMessageId: metaId },
-              });
-              if (existingMsg) continue;
-
-              // Find or Auto-create contact (Immediate persistence for UI)
-              // Use upsert to avoid races where two concurrent webhook handlers
-              // try to create the same `phone` and cause a unique-constraint error (P2002).
-              let contact = null;
-              
-              if (!account) {
-                console.warn(`[Webhook] No account found for phoneNumberId: ${phoneNumberId}. Skipping message processing.`);
-                continue;
-              }
-
-              const inboundAt = new Date();
-
-              const contactData = {
-                workspaceId: account.workspaceId,
-                name: value.contacts?.[0]?.profile?.name || "New Lead",
-                phone,
-                tags: ["auto-generated"],
-                ...getInboundOptInData(null, inboundAt),
-              };
-
-              try {
-                // Use a no-op update to make upsert safe without overwriting existing fields.
-                contact = await prisma.contact.upsert({
-                  where: { 
-                    workspaceId_phone: {
-                      workspaceId: account.workspaceId,
-                      phone,
-                    }
-                  },
-                  update: {},
-                  create: contactData,
-                });
-                // Log only when we actually created a contact (createdAt roughly equals now)
-                await logAction(
-                  "CONTACT_AUTO_CREATE",
-                  "Contact",
-                  contact.id,
-                  { phone },
-                  { correlationId },
-                );
-              } catch (err) {
-                // If a unique constraint race occurred (another request created the contact),
-                // fetch the existing contact and continue. Re-throw other errors.
-                if (err && err.code === "P2002") {
-                  contact = await prisma.contact.findUnique({
-                    where: { 
-                      workspaceId_phone: {
-                        workspaceId: account.workspaceId,
-                        phone,
-                      }
-                    },
-                  });
-                  if (!contact) throw err; // unexpected: rethrow if still missing
-                  logger.info(`Recovered from P2002 race for phone=${phone}`, {
-                    correlationId,
-                  });
-                } else {
-                  throw err;
-                }
-              }
-
-              // Parse Body & Resolve Media
-              let bodyText = "";
-              let mediaUrl = null;
-
-              if (type === "text") {
-                bodyText = text.body;
-              } else if (type === "image") {
-                bodyText = msg.image?.caption || "";
-                const res = await getWhatsAppMediaUrl({
-                  account,
-                  mediaId: msg.image.id,
-                });
-                if (res.success) mediaUrl = res.url;
-              } else if (type === "video") {
-                bodyText = msg.video?.caption || "";
-                const res = await getWhatsAppMediaUrl({
-                  account,
-                  mediaId: msg.video.id,
-                });
-                if (res.success) mediaUrl = res.url;
-              } else if (type === "audio") {
-                const res = await getWhatsAppMediaUrl({
-                  account,
-                  mediaId: msg.audio.id,
-                });
-                if (res.success) mediaUrl = res.url;
-              } else if (type === "document") {
-                bodyText = msg.document?.filename || "Document";
-                const res = await getWhatsAppMediaUrl({
-                  account,
-                  mediaId: msg.document.id,
-                });
-                if (res.success) mediaUrl = res.url;
-              } else if (type === "button") {
-                bodyText = msg.button.text;
-              } else if (type === "interactive") {
-                bodyText =
-                  msg.interactive.button_reply?.title ||
-                  msg.interactive.list_reply?.title ||
-                  "[Interactive]";
-              }
-
-              // Immediate Store (Fast)
-              const chatMsg = await prisma.chatMessage.create({
-                data: {
-                  contactId: contact.id,
-                  accountId: account?.id,
-                  fromMe: false,
-                  type,
-                  body: bodyText,
-                  mediaUrl,
-                  metaMessageId: metaId,
-                  timestamp: new Date(),
-                },
-              });
-
-              // Fast Update (Counters & Activity)
-              const updatedContact = await prisma.contact.update({
-                where: { id: contact.id },
-                data: {
-                  unreadCount: { increment: 1 },
-                  lastMessageAt: inboundAt,
-                  lastReplyAt: inboundAt,
-                  lastAccountId: account?.id,
-                  ...getInboundOptInData(contact, inboundAt),
-                },
-              });
-
-              // Immediate UI Update via Socket
-              io.emit("new_message", {
-                message: chatMsg,
-                contact: updatedContact,
-              });
-
-              // ENQUEUE FOR AI & COMPLEX LOGIC
-              await incomingMessageQueue.add(`msg-${metaId}`, {
-                payload: {
-                  from: phone,
-                  body: bodyText,
-                  mediaUrl: mediaUrl,
-                  type,
-                  metaId,
-                },
-                contactId: contact.id,
-                accountId: account?.id,
-                correlationId,
-              });
-
-              await logAction(
-                "INCOMING_MESSAGE_QUEUED",
-                "Contact",
-                contact.id,
-                { metaId },
-                { correlationId },
-              );
-            }
-          }
+    if (body.object === "page") {
+      for (const entry of body.entry || []) {
+        for (const change of entry.changes || []) {
+          if (change.field === "leadgen") await handleLeadgenChange(change.value);
         }
       }
+      return res.sendStatus(200);
     }
+    if (body.object !== "whatsapp_business_account") return res.sendStatus(200);
 
+    for (const entry of body.entry || []) {
+      for (const change of entry.changes || []) {
+        const { value = {}, field } = change;
+        const phoneNumberId = value.metadata?.phone_number_id;
+        const account = phoneNumberId
+          ? await basePrisma.account.findUnique({ where: { phoneNumberId } })
+          : null;
+
+        if (field === "phone_number_quality_update") {
+          const target = account || (value.display_phone_number
+            ? await basePrisma.account.findFirst({ where: { displayPhoneNumber: value.display_phone_number } })
+            : null);
+          if (target) {
+            const newQuality = value.current_limit ? value.event : value.quality || "UNKNOWN";
+            await runAsTenant(target.workspaceId, async () => {
+              await prisma.account.update({ where: { id: target.id }, data: { qualityRating: newQuality } });
+              await logAction("ACCOUNT_QUALITY_UPDATE", "Account", target.id, { newQuality, event: value.event });
+              io.emit("account_health_updated", { accountId: target.id, qualityRating: newQuality, event: value.event });
+            });
+          }
+          continue;
+        }
+
+        if (!account) {
+          logger.warn("[Webhook] No account for phone_number_id; ignoring change");
+          continue;
+        }
+
+        await runAsTenant(account.workspaceId, async () => {
+          const STATUS_LEVELS = { failed: -1, sent: 1, delivered: 2, read: 3 };
+          for (const statusObj of value.statuses || []) {
+            const messageLog = await prisma.messageLog.findUnique({ where: { metaMessageId: statusObj.id } });
+            if (messageLog) {
+              const cur = STATUS_LEVELS[messageLog.status] || 0;
+              const next = STATUS_LEVELS[statusObj.status] || 0;
+              if (next > cur || statusObj.status === "failed") {
+                await prisma.messageLog.update({
+                  where: { id: messageLog.id },
+                  data: { status: statusObj.status, error: statusObj.status === "failed" ? statusObj.errors?.[0]?.title || "Failed" : undefined },
+                });
+              }
+              io.emit("message_status_update", { messageId: messageLog.id, broadcastId: messageLog.broadcastId, status: statusObj.status });
+            }
+            await processStatus(statusObj);
+          }
+
+          for (const msg of value.messages || []) {
+            const profileName = value.contacts?.find((c) => c.wa_id === msg.from)?.profile?.name || value.contacts?.[0]?.profile?.name;
+            const result = await processInboundMessage({ account, msg, profileName });
+            if (result.duplicate || !result.contact) continue;
+            const workspace = await basePrisma.workspace.findUnique({ where: { id: account.workspaceId }, select: { settings: true } });
+            // AI auto-reply is opt-in per workspace (off by default); humans reply otherwise.
+            if (workspace?.settings?.aiAutoReply === true && result.contact.optInStatus !== "opted_out") {
+              await incomingMessageQueue.add(`msg-${msg.id}`, {
+                workspaceId: account.workspaceId,
+                payload: { body: result.message.body, mediaUrl: result.message.mediaUrl, type: msg.type, metaId: msg.id },
+                contactId: result.contact.id,
+                accountId: account.id,
+                correlationId: req.correlationId,
+              }, { jobId: `msg-${msg.id}` });
+            }
+          }
+        });
+      }
+    }
     res.sendStatus(200);
   } catch (error) {
-    console.error("Webhook processing failed:", error);
+    logger.error("Webhook processing failed", { correlationId: req.correlationId, persist: false }, error);
+    // 500 makes Meta retry; processing is idempotent.
     res.sendStatus(500);
   }
 });
 
-// ─── Media Proxy (To solve Auth header issues with Meta CDN) ─────────────────
-app.get("/api/media/proxy", async (req, res) => {
-  const { url, accountId } = req.query;
-  if (!url) return res.status(400).send("URL required");
-
-  try {
-    const account = await prisma.account.findUnique({
-      where: { id: accountId },
-    });
-    if (!account) return res.status(404).send("Account not found");
-
-    const response = await fetch(url, {
-      headers: { Authorization: `Bearer ${account.accessToken}` },
-    });
-
-    if (!response.ok) throw new Error("Failed to fetch media from Meta");
-
-    const contentType = response.headers.get("content-type");
-    if (contentType) res.setHeader("Content-Type", contentType);
-
-    const buffer = await response.arrayBuffer();
-    res.send(Buffer.from(buffer));
-  } catch (error) {
-    logger.error(`Media proxy error: ${error.message}`);
-    res.status(500).send("Error proxying media");
-  }
-});
-
 app.use((req, res) => {
-  res.status(404).json({
-    error: "Route not found",
-    path: req.path,
-    correlationId: req.correlationId,
+  res.status(404).json({ error: "Not found", correlationId: req.correlationId });
+});
+
+app.use(errorHandler);
+
+export { app, httpServer };
+
+if (process.env.NODE_ENV !== "test") {
+  httpServer.listen(PORT, "0.0.0.0", () => {
+    console.log(`Server running on port ${PORT}`);
   });
-});
-
-app.use((err, req, res, next) => {
-  const correlationId = req.correlationId || "SYSTEM";
-  logger.error(
-    `🔥 Unhandled Exception: ${err.message}`,
-    {
-      correlationId,
-      path: req.path,
-      method: req.method,
-    },
-    err,
-  );
-
-  res.status(err.status || 500).json({
-    error: err.message || "Internal Server Error",
-    correlationId,
-  });
-});
-
-httpServer.listen(PORT, "0.0.0.0", () => {
-  console.log(`Server running on port ${PORT}`);
-});
+}

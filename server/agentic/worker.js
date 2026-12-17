@@ -1,6 +1,7 @@
 import { Worker } from 'bullmq';
 import { connection } from '../queue.js';
-import { prisma } from '../db.js';
+import { prisma, basePrisma } from '../db.js';
+import { runAsTenant } from '../context.js';
 import { logger } from '../logger.js';
 import { getIO } from '../socket.js';
 import { runAgentFlow } from './runner.js';
@@ -10,6 +11,21 @@ import { enrichMultimodalContext } from './multimodal.js';
 export const agentWorker = new Worker(
   'incoming-message-queue',
   async (job) => {
+    const contactRow = await basePrisma.contact.findUnique({ where: { id: job.data.contactId }, select: { workspaceId: true } });
+    const workspaceId = job.data.workspaceId || contactRow?.workspaceId;
+    if (!workspaceId || (contactRow && contactRow.workspaceId !== workspaceId)) return;
+    const ws = await basePrisma.workspace.findUnique({ where: { id: workspaceId }, select: { settings: true } });
+    // Auto-reply is opt-in; re-check at run time in case it was switched off after queueing.
+    if (ws?.settings?.aiAutoReply !== true) return;
+    return runAsTenant(workspaceId, () => processAgentJob(job));
+  },
+  {
+    connection,
+    concurrency: 5
+  }
+);
+
+async function processAgentJob(job) {
     const start = Date.now();
     const { payload, accountId, contactId, correlationId } = job.data;
 
@@ -24,6 +40,10 @@ export const agentWorker = new Worker(
 
       if (!contact || !account) {
         logger.error(`Contact or Account missing. Skipping job ${job.id}`);
+        return;
+      }
+      if (contact.optInStatus === 'opted_out' || contact.isBlocklisted || contact.needsHuman) {
+        logger.info('Skipping AI auto-reply (opted out, blocked or handed to a human)', { correlationId });
         return;
       }
 
@@ -83,19 +103,18 @@ export const agentWorker = new Worker(
           fromMe: true,
           type: 'text',
           body: reply,
+          status: 'sent',
           metaMessageId: sendResult.metaMessageId,
           timestamp: new Date(),
         },
       });
 
-      // 6. Update Contact
+      // 6. Update Contact. lastReplyAt is the CUSTOMER's last message (24h window); don't touch it here.
       const updatedContact = await prisma.contact.update({
         where: { id: contact.id },
-        data: {
-          lastReplyAt: new Date(),
-          lastMessageAt: new Date(),
-        },
+        data: { lastMessageAt: new Date() },
       });
+      await prisma.activity.create({ data: { contactId: contact.id, type: 'SYSTEM', body: 'AI assistant replied automatically', metadata: { chatMessageId: chatMsg.id } } });
 
       // 7. Notify UI
       getIO()?.emit('new_message', {
@@ -104,18 +123,13 @@ export const agentWorker = new Worker(
       });
 
       const totalDuration = Date.now() - start;
-      logger.info(`✅ Agent replied to ${contact.phone} in ${totalDuration}ms (AI Reasoning: ${agentDuration}ms)`, { correlationId, traceId });
-      
+      logger.info(`✅ Agent replied in ${totalDuration}ms (AI Reasoning: ${agentDuration}ms)`, { correlationId, traceId });
+
     } catch (error) {
-      logger.error(`Error in Agent Worker: ${error.message}`, { correlationId, stack: error.stack });
+      logger.error(`Error in Agent Worker: ${error.message}`, { correlationId, persist: false });
       throw error;
     }
-  },
-  { 
-    connection,
-    concurrency: 5
-  }
-);
+}
 
 agentWorker.on('failed', (job, err) => {
   logger.error(`❌ Agent Job ${job.id} failed: ${err.message}`);

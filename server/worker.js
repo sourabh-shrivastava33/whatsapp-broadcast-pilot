@@ -1,6 +1,7 @@
 import { Worker } from "bullmq";
 import { connection } from "./queue.js";
-import { prisma } from "./db.js";
+import { prisma, basePrisma } from "./db.js";
+import { runAsTenant } from "./context.js";
 import { getIO } from "./socket.js";
 import { runBroadcast } from "./broadcastEngine.js";
 import { fetchWithTimeout, logAction, sanitizeAccount } from "./utils.js";
@@ -16,6 +17,16 @@ console.log("👷 Worker starting...");
 const worker = new Worker(
   "broadcast-queue",
   async (job) => {
+    // Every broadcast job runs inside its workspace's tenancy scope, so contact lookups
+    // can never reach another tenant's data.
+    const bc = await basePrisma.broadcast.findUnique({ where: { id: job.data.broadcastId }, select: { workspaceId: true } });
+    if (!bc) return;
+    return runAsTenant(bc.workspaceId, () => processBroadcastJob(job));
+  },
+  { connection, concurrency: 1 }, // Sequential processing per worker for safety
+);
+
+async function processBroadcastJob(job) {
     const {
       broadcastId,
       contactIds,
@@ -151,6 +162,7 @@ const worker = new Worker(
 
           const log = await prisma.messageLog.create({
             data: {
+              // workspaceId is added by the tenant-scoped client
               broadcastId,
               contactId,
               status: "queued",
@@ -197,6 +209,7 @@ const worker = new Worker(
               accountId: account.id, // Fixed: Added accountId from worker data
               fromMe: true,
               type: "template_broadcast",
+              status: "sent",
               body: resolvedBody,
               mediaUrl: tpl.mediaUrl,
               metaMessageId,
@@ -302,9 +315,7 @@ const worker = new Worker(
       });
       throw err; // Allow BullMQ to handle retry
     }
-  },
-  { connection, concurrency: 1 },
-); // Sequential processing per worker for safety
+}
 
 worker.on("completed", (job) => {
   console.log(`[Job ${job.id}] Completed successfully`);

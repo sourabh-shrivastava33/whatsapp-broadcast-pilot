@@ -1,4 +1,5 @@
-export const META_API_VERSION = "v20.0";
+// Graph API v26.0 released Jul 2026; override with META_API_VERSION when Meta deprecates it.
+export const META_API_VERSION = process.env.META_API_VERSION || "v26.0";
 export const META_API_BASE_URL = "https://graph.facebook.com";
 export const DEFAULT_TEMPLATE_LANGUAGE = "en_US";
 

@@ -7,7 +7,7 @@ export const connection = new Redis(REDIS_URL, {
   keepAlive: 10000,
   enableReadyCheck: false,
   // Required for cloud Redis like Upstash
-  tls: REDIS_URL.startsWith('rediss://') ? { rejectUnauthorized: false } : undefined
+  tls: REDIS_URL.startsWith('rediss://') ? {} : undefined
 });
 
 connection.on('error', (err) => {

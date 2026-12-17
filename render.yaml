@@ -41,3 +41,25 @@ services:
         sync: false # Set in Render Dashboard
       - key: PORT
         value: 10000
+      - key: JWT_SECRET
+        generateValue: true
+      - key: ENCRYPTION_KEY
+        sync: false # 32-byte key (openssl rand -hex 32). Do not rotate without re-encrypting stored tokens.
+      - key: APP_URL
+        sync: false # Frontend URL used in emails and invite links
+      - key: META_APP_ID
+        sync: false
+      - key: RESEND_API_KEY
+        sync: false # Optional: email verification / password reset
+      - key: MAIL_FROM
+        sync: false
+      - key: AI_PROVIDER
+        sync: false # Optional: openai | anthropic
+      - key: AI_MODEL
+        sync: false
+      - key: RAZORPAY_KEY_ID
+        sync: false # Optional; test keys unless RAZORPAY_ALLOW_LIVE=true
+      - key: RAZORPAY_KEY_SECRET
+        sync: false
+      - key: RAZORPAY_WEBHOOK_SECRET
+        sync: false

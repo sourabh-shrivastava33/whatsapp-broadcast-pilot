@@ -69,7 +69,32 @@ export const PERMISSIONS = {
   // System-level
   SYSTEM_MANAGE: 'system:manage',
   AUDIT_VIEW: 'audit:view',
+
+  // CRM
+  LEADS_VIEW: 'leads:view',           // own + unassigned leads
+  LEADS_VIEW_ALL: 'all_leads:view',   // every lead in the workspace
+  LEADS_MANAGE: 'leads:manage',       // create/edit/stage/notes on visible leads
+  LEADS_ASSIGN: 'leads:assign',       // assign/reassign to anyone
+  LEADS_DELETE: 'leads:delete',
+  LEADS_EXPORT: 'leads:export',
+  LEADS_IMPORT: 'leads:import',
+  TASKS_MANAGE: 'tasks:manage',
+  PROJECTS_VIEW: 'projects:view',
+  PROJECTS_MANAGE: 'projects:manage',
+  ANALYTICS_TEAM: 'analytics:team',   // team-wide dashboards
+  AI_USE: 'ai:use',
+  INTEGRATIONS_MANAGE: 'integrations:manage',
+  BILLING_VIEW: 'billing:view',
+  BILLING_MANAGE: 'billing:manage',
 };
+
+const CRM_SALES = [
+  'leads:view', 'leads:manage', 'leads:import', 'tasks:manage', 'projects:view', 'ai:use', 'billing:view',
+];
+const CRM_ADMIN = [
+  ...CRM_SALES, 'all_leads:view', 'leads:assign', 'leads:delete', 'leads:export',
+  'projects:manage', 'analytics:team', 'integrations:manage',
+];
 
 export const ROLE_PERMISSIONS = {
   [ROLES.OWNER]: Object.values(PERMISSIONS),
@@ -94,6 +119,7 @@ export const ROLE_PERMISSIONS = {
     PERMISSIONS.INBOX_VIEW,
     PERMISSIONS.INBOX_SEND,
     PERMISSIONS.AUDIT_VIEW,
+    ...CRM_ADMIN,
   ],
   [ROLES.MEMBER]: [
     PERMISSIONS.WORKSPACE_VIEW,
@@ -109,6 +135,7 @@ export const ROLE_PERMISSIONS = {
     PERMISSIONS.MEDIA_MANAGE,
     PERMISSIONS.INBOX_VIEW,
     PERMISSIONS.INBOX_SEND,
+    ...CRM_SALES,
   ],
   [ROLES.VIEWER]: [
     PERMISSIONS.WORKSPACE_VIEW,
@@ -119,8 +146,14 @@ export const ROLE_PERMISSIONS = {
     PERMISSIONS.TEMPLATES_VIEW,
     PERMISSIONS.MEDIA_VIEW,
     PERMISSIONS.INBOX_VIEW,
+    PERMISSIONS.LEADS_VIEW,
+    PERMISSIONS.LEADS_VIEW_ALL,
+    PERMISSIONS.PROJECTS_VIEW,
   ],
 };
+
+/** Product-facing role names. MEMBER is shown as "Salesperson". */
+export const ROLE_LABELS = { OWNER: 'Owner', ADMIN: 'Admin', MEMBER: 'Salesperson', VIEWER: 'Viewer' };
 
 /**
  * Check if a role has a specific permission.

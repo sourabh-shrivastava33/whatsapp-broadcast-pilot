@@ -2,8 +2,10 @@ import { PrismaClient } from "@prisma/client";
 import { PrismaPg } from "@prisma/adapter-pg";
 import pg from "pg";
 import dotenv from "dotenv";
+import { assertLocalDatabase } from './scripts/guard-local.js';
 
-dotenv.config();
+dotenv.config({ path: '../.env' });
+assertLocalDatabase('clear-db');
 
 const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL });
 const adapter = new PrismaPg(pool);
