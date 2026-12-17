@@ -30,6 +30,8 @@ export const AuthProvider = ({ children }) => {
         await fetchWorkspaces();
       } else {
         setUser(null);
+        setWorkspaces([]);
+        setActiveWorkspace(null);
         localStorage.removeItem('token');
       }
     } catch (error) {
@@ -40,7 +42,7 @@ export const AuthProvider = ({ children }) => {
     }
   };
 
-  const fetchWorkspaces = async () => {
+  const fetchWorkspaces = async (preferId) => {
     try {
       const token = localStorage.getItem('token');
       const headers = {};
@@ -53,9 +55,10 @@ export const AuthProvider = ({ children }) => {
       if (response.ok) {
         const data = await response.json();
         setWorkspaces(data);
-        if (data.length > 0 && !activeWorkspace) {
-          const savedId = localStorage.getItem('activeWorkspaceId');
+        if (data.length > 0 && (preferId || !activeWorkspace)) {
+          const savedId = preferId || localStorage.getItem('activeWorkspaceId');
           const saved = data.find(w => w.id === savedId);
+          if (saved) localStorage.setItem('activeWorkspaceId', saved.id);
           const selected = saved || data[0];
           setActiveWorkspace(selected);
           setUserRole(selected?.role || null);
@@ -96,11 +99,11 @@ export const AuthProvider = ({ children }) => {
     }
   };
 
-  const register = async (email, password, name) => {
+  const register = async (email, password, name, businessName) => {
     const response = await fetch(`${config.API_URL}/auth/register`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ email, password, name }),
+      body: JSON.stringify({ email, password, name, businessName: businessName || undefined }),
       credentials: 'include',
     });
 
@@ -168,12 +171,28 @@ export const AuthProvider = ({ children }) => {
     if (token) {
       headers['Authorization'] = `Bearer ${token}`;
     }
-    return fetch(url, { 
-      ...options, 
+    const res = await fetch(url, {
+      ...options,
       headers,
-      credentials: 'include' 
+      credentials: 'include'
     });
+    if (res.status === 401 && token) {
+      // Session expired or revoked (e.g. "sign out everywhere"): drop local state.
+      localStorage.removeItem('token');
+      setUser(null);
+      setWorkspaces([]);
+      setActiveWorkspace(null);
+    }
+    return res;
   };
+
+  const refreshUser = async () => {
+    const token = localStorage.getItem('token');
+    const r = await fetch(`${config.API_URL}/auth/me`, { headers: token ? { Authorization: `Bearer ${token}` } : {}, credentials: 'include' });
+    if (r.ok) setUser(await r.json());
+  };
+
+  const setSessionToken = (token) => { if (token) localStorage.setItem('token', token); };
 
   return (
     <AuthContext.Provider value={{ 
@@ -187,7 +206,10 @@ export const AuthProvider = ({ children }) => {
       logout, 
       selectWorkspace,
       createWorkspace,
-      authFetch 
+      authFetch,
+      refreshWorkspaces: fetchWorkspaces,
+      refreshUser,
+      setSessionToken,
     }}>
       {children}
     </AuthContext.Provider>

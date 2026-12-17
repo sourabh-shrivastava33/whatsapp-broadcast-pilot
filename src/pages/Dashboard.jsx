@@ -48,7 +48,7 @@ export default function Dashboard() {
 
   const stats = useMemo(() => [
     { label: 'Connected Accounts', value: accounts.length, icon: Smartphone, color: 'green', path: '/accounts' },
-    { label: 'Total Contacts', value: contacts.length, icon: Users, color: 'blue', path: '/contacts' },
+    { label: 'Total Contacts', value: contacts.length, icon: Users, color: 'blue', path: '/leads' },
     { label: 'Templates', value: templates.length, icon: FileText, color: 'amber', path: '/templates' },
     { label: 'Broadcasts Sent', value: broadcasts.length, icon: Radio, color: 'purple', path: '/broadcast' },
   ], [accounts.length, contacts.length, templates.length, broadcasts.length])
@@ -64,7 +64,7 @@ export default function Dashboard() {
       icon: UserPlus,
       title: 'Add Contacts',
       description: 'Import or add recipients',
-      path: '/contacts',
+      path: '/leads',
     },
     {
       icon: FilePlus,

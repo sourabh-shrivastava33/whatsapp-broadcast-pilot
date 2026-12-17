@@ -79,12 +79,13 @@ describe('Permission Constants', () => {
     assert.equal(hasPermission(ROLES.VIEWER, PERMISSIONS.CONTACTS_DELETE), false);
   });
 
-  it('MEMBER can manage broadcasts', () => {
-    assert.equal(hasPermission(ROLES.MEMBER, PERMISSIONS.BROADCASTS_MANAGE), true);
+  it('MEMBER cannot send broadcasts (workspace-wide audience)', () => {
+    assert.equal(hasPermission(ROLES.MEMBER, PERMISSIONS.BROADCASTS_MANAGE), false);
   });
 
-  it('MEMBER can manage contacts', () => {
-    assert.equal(hasPermission(ROLES.MEMBER, PERMISSIONS.CONTACTS_MANAGE), true);
+  it('MEMBER cannot use the workspace-wide legacy contacts API', () => {
+    assert.equal(hasPermission(ROLES.MEMBER, PERMISSIONS.CONTACTS_MANAGE), false);
+    assert.equal(hasPermission(ROLES.MEMBER, PERMISSIONS.CONTACTS_VIEW), false);
   });
 
   it('MEMBER cannot delete contacts', () => {
@@ -161,7 +162,7 @@ describe('requirePermission middleware', () => {
     const res = mockRes();
     let nextCalled = false;
 
-    requirePermission(PERMISSIONS.BROADCASTS_MANAGE)(req, res, () => {
+    requirePermission(PERMISSIONS.INBOX_SEND)(req, res, () => {
       nextCalled = true;
     });
 

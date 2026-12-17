@@ -10,7 +10,7 @@ const SOCKET_URL =
   VITE_API_URL ||
   (isProd
     ? "https://whatsapp-broadcast-pilot.onrender.com"
-    : "http://localhost:1000");
+    : "http://localhost:10000");
 
 export const config = {
   API_BASE_URL,

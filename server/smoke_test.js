@@ -1,4 +1,7 @@
 import { prisma } from './db.js';
+import { assertLocalDatabase } from './scripts/guard-local.js';
+
+assertLocalDatabase('smoke_test');
 
 const API_URL = 'http://localhost:10000/api';
 let cookieHeader = '';

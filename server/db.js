@@ -2,62 +2,65 @@ import { PrismaClient } from "@prisma/client";
 import { PrismaPg } from "@prisma/adapter-pg";
 import pg from "pg";
 import dotenv from "dotenv";
+import { getTenantId, isSystemContext } from "./context.js";
 
 if (process.env.NODE_ENV !== "production") {
   dotenv.config({ path: '../.env' });
 }
 
-if (process.env.DATABASE_URL) {
-  const url = new URL(process.env.DATABASE_URL);
-  console.log(`📡 Database attempt: ${url.protocol}//${url.username}@${url.host}${url.pathname}`);
-}
-
-import { getTenantId } from "./context.js";
-
 const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL });
 const adapter = new PrismaPg(pool);
 
+/** Unscoped client. Only for auth, webhook routing and explicitly cross-tenant work. */
 export const basePrisma = new PrismaClient({ adapter });
 
+/** Models without a workspaceId column (or with an optional one handled explicitly). */
+export const GLOBAL_MODELS = new Set([
+  'Workspace', 'User', 'Membership', 'AuditLog', 'SystemConfig', 'AuthToken',
+  'BillingEvent', 'Invitation',
+]);
+
+const SCOPED_READ_WRITE = new Set([
+  'findFirst', 'findFirstOrThrow', 'findMany', 'findUnique', 'findUniqueOrThrow',
+  'count', 'aggregate', 'groupBy', 'update', 'updateMany', 'upsert', 'delete', 'deleteMany',
+]);
+
+export class TenantContextError extends Error {
+  constructor(model, operation) {
+    super(`Tenant context missing for ${model}.${operation}. Wrap the call in runAsTenant() or runAsSystem().`);
+    this.name = 'TenantContextError';
+  }
+}
+
+/**
+ * Tenant-scoped client. Adds workspaceId to every where/create on tenant models.
+ * Fails closed: a tenant model queried with no tenant and no explicit system context throws.
+ */
 export const prisma = basePrisma.$extends({
   query: {
     $allModels: {
       async $allOperations({ model, operation, args, query }) {
-        // Models that are NOT tenant-scoped
-        const globalModels = ['Workspace', 'User', 'Membership', 'AuditLog', 'SystemConfig', 'ChatMessage'];
-        
-        if (globalModels.includes(model)) {
-          return query(args);
-        }
+        if (GLOBAL_MODELS.has(model)) return query(args);
 
         const tenantId = getTenantId();
-        
-        // Operations that should be scoped
-        const scopedOperations = [
-          'findFirst', 'findFirstOrThrow', 'findMany', 'findUnique', 'findUniqueOrThrow',
-          'count', 'aggregate', 'groupBy',
-          'update', 'updateMany', 'upsert', 'delete', 'deleteMany'
-        ];
+        if (!tenantId) {
+          if (isSystemContext()) return query(args);
+          throw new TenantContextError(model, operation);
+        }
 
-        if (scopedOperations.includes(operation) && tenantId) {
+        args = args || {};
+        if (SCOPED_READ_WRITE.has(operation)) {
           args.where = { ...args.where, workspaceId: tenantId };
         }
-        
-        // Auto-assign workspaceId on creation
-        if ((operation === 'create' || operation === 'createMany' || operation === 'upsert') && tenantId) {
-          if (operation === 'create') {
-            args.data = { ...args.data, workspaceId: tenantId };
-          } else if (operation === 'createMany') {
-            if (Array.isArray(args.data)) {
-              args.data = args.data.map(item => ({ ...item, workspaceId: tenantId }));
-            } else {
-              args.data = { ...args.data, workspaceId: tenantId };
-            }
-          } else if (operation === 'upsert') {
-            args.create = { ...args.create, workspaceId: tenantId };
-          }
+        if (operation === 'create') {
+          args.data = { ...args.data, workspaceId: tenantId };
+        } else if (operation === 'createMany' || operation === 'createManyAndReturn') {
+          args.data = Array.isArray(args.data)
+            ? args.data.map((item) => ({ ...item, workspaceId: tenantId }))
+            : { ...args.data, workspaceId: tenantId };
+        } else if (operation === 'upsert') {
+          args.create = { ...args.create, workspaceId: tenantId };
         }
-
         return query(args);
       },
     },

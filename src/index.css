@@ -238,7 +238,7 @@ html {
   -moz-osx-font-smoothing: grayscale;
 }
 
-body {
+body.legacy-ui {
   font-family: var(--font-family);
   font-size: var(--font-size-md);
   font-weight: var(--font-weight-normal);
@@ -250,7 +250,7 @@ body {
   width: 100vw;
 }
 
-#root {
+body.legacy-ui #root {
   height: 100vh;
   width: 100vw;
   overflow: hidden;

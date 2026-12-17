@@ -3,8 +3,11 @@ import { config } from "../config";
 
 const SOCKET_URL = config.SOCKET_URL;
 
+// The server authenticates the handshake with the session token and joins the user's workspace rooms.
 export const socket = io(SOCKET_URL, {
-  autoConnect: true,
+  autoConnect: Boolean(localStorage.getItem('token')),
+  withCredentials: true,
+  auth: (cb) => cb({ token: localStorage.getItem('token') }),
   reconnection: true,
   reconnectionDelay: 1000,
   reconnectionDelayMax: 5000,
@@ -16,8 +19,8 @@ const disconnectSocket = () => {
     socket.close();
   }
 };
-const connectSocket = () => {
-  if (socket && (socket.connected == false)) {
+export const connectSocket = () => {
+  if (socket && (socket.connected == false) && localStorage.getItem('token')) {
     socket.connect();
   }
 };
@@ -31,9 +34,9 @@ window.addEventListener("pageshow", (event) => {
 
 // Debugging
 socket.on("connect", () => {
-  console.log("✅ Connected to Real-time Sync Server");
+  
 });
 
 socket.on("disconnect", () => {
-  console.log("❌ Disconnected from Real-time Sync Server");
+  
 });
