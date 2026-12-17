@@ -23,6 +23,8 @@ services:
     envVars:
       - key: DATABASE_URL
         sync: false # Set in Render Dashboard
+      - key: DIRECT_URL
+        sync: false # Neon: same URL without "-pooler"; used only by prisma migrate deploy
       - key: REDIS_URL
         sync: false # Set in Render Dashboard (Upstash URL)
       - key: SUPABASE_URL

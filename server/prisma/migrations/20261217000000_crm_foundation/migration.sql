@@ -1,16 +1,35 @@
 -- CRM foundation: leads, pipeline, tasks, projects, consent, billing.
 -- Hand-edited: ChatMessage backfill and legacy lead-stage mapping.
+--
+-- Written to be safe to re-run: Prisma runs migration statements without a
+-- surrounding transaction, so a failure part-way leaves earlier statements
+-- applied. Every DDL statement is guarded (IF NOT EXISTS) and the data updates
+-- are idempotent, so after
+-- `prisma migrate resolve --rolled-back 20261217000000_crm_foundation`
+-- a redeploy finishes cleanly on a database where an earlier attempt applied
+-- part of it. (No explicit BEGIN/COMMIT: Prisma then cannot record the real
+-- error.) See docs/DECISIONS.md.
+
+-- Precondition: the database must match the 0_init baseline (multi-tenant schema).
+DO $$ BEGIN
+  IF to_regclass('"Workspace"') IS NULL OR NOT EXISTS (
+    SELECT 1 FROM information_schema.columns
+    WHERE table_schema = current_schema() AND table_name = 'Contact' AND column_name = 'workspaceId'
+  ) THEN
+    RAISE EXCEPTION 'Database does not match the 0_init baseline (no "Workspace" table or "Contact"."workspaceId"). Bring the schema up to 0_init before applying crm_foundation.';
+  END IF;
+END $$;
 
 -- AlterTable
-ALTER TABLE "AuditLog" ADD COLUMN     "actorUserId" TEXT,
-ADD COLUMN     "workspaceId" TEXT;
+ALTER TABLE "AuditLog" ADD COLUMN IF NOT EXISTS "actorUserId" TEXT,
+ADD COLUMN IF NOT EXISTS "workspaceId" TEXT;
 
 -- AlterTable
-ALTER TABLE "ChatMessage" ADD COLUMN     "error" TEXT,
-ADD COLUMN     "isInternalNote" BOOLEAN NOT NULL DEFAULT false,
-ADD COLUMN     "sentByUserId" TEXT,
-ADD COLUMN     "status" TEXT,
-ADD COLUMN     "workspaceId" TEXT;
+ALTER TABLE "ChatMessage" ADD COLUMN IF NOT EXISTS "error" TEXT,
+ADD COLUMN IF NOT EXISTS "isInternalNote" BOOLEAN NOT NULL DEFAULT false,
+ADD COLUMN IF NOT EXISTS "sentByUserId" TEXT,
+ADD COLUMN IF NOT EXISTS "status" TEXT,
+ADD COLUMN IF NOT EXISTS "workspaceId" TEXT;
 
 -- Backfill ChatMessage.workspaceId from its contact, then enforce NOT NULL
 UPDATE "ChatMessage" m SET "workspaceId" = c."workspaceId" FROM "Contact" c WHERE m."contactId" = c."id" AND m."workspaceId" IS NULL;
@@ -18,38 +37,38 @@ DELETE FROM "ChatMessage" WHERE "workspaceId" IS NULL;
 ALTER TABLE "ChatMessage" ALTER COLUMN "workspaceId" SET NOT NULL;
 
 -- AlterTable
-ALTER TABLE "Contact" ADD COLUMN     "assignedToId" TEXT,
-ADD COLUMN     "budgetMax" INTEGER,
-ADD COLUMN     "budgetMin" INTEGER,
-ADD COLUMN     "email" TEXT,
-ADD COLUMN     "lastContactedAt" TIMESTAMP(3),
-ADD COLUMN     "lostReason" TEXT,
-ADD COLUMN     "mergedIntoId" TEXT,
-ADD COLUMN     "needsHuman" BOOLEAN NOT NULL DEFAULT false,
-ADD COLUMN     "nextFollowUpAt" TIMESTAMP(3),
-ADD COLUMN     "preferredLocation" TEXT,
-ADD COLUMN     "projectId" TEXT,
-ADD COLUMN     "propertyType" TEXT,
-ADD COLUMN     "source" TEXT NOT NULL DEFAULT 'MANUAL',
-ADD COLUMN     "sourceDetail" TEXT,
-ADD COLUMN     "stageChangedAt" TIMESTAMP(3),
-ADD COLUMN     "temperature" TEXT,
-ADD COLUMN     "unitId" TEXT;
+ALTER TABLE "Contact" ADD COLUMN IF NOT EXISTS "assignedToId" TEXT,
+ADD COLUMN IF NOT EXISTS "budgetMax" INTEGER,
+ADD COLUMN IF NOT EXISTS "budgetMin" INTEGER,
+ADD COLUMN IF NOT EXISTS "email" TEXT,
+ADD COLUMN IF NOT EXISTS "lastContactedAt" TIMESTAMP(3),
+ADD COLUMN IF NOT EXISTS "lostReason" TEXT,
+ADD COLUMN IF NOT EXISTS "mergedIntoId" TEXT,
+ADD COLUMN IF NOT EXISTS "needsHuman" BOOLEAN NOT NULL DEFAULT false,
+ADD COLUMN IF NOT EXISTS "nextFollowUpAt" TIMESTAMP(3),
+ADD COLUMN IF NOT EXISTS "preferredLocation" TEXT,
+ADD COLUMN IF NOT EXISTS "projectId" TEXT,
+ADD COLUMN IF NOT EXISTS "propertyType" TEXT,
+ADD COLUMN IF NOT EXISTS "source" TEXT NOT NULL DEFAULT 'MANUAL',
+ADD COLUMN IF NOT EXISTS "sourceDetail" TEXT,
+ADD COLUMN IF NOT EXISTS "stageChangedAt" TIMESTAMP(3),
+ADD COLUMN IF NOT EXISTS "temperature" TEXT,
+ADD COLUMN IF NOT EXISTS "unitId" TEXT;
 
 -- AlterTable
-ALTER TABLE "User" ADD COLUMN     "emailVerifiedAt" TIMESTAMP(3),
-ADD COLUMN     "tokenVersion" INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE "User" ADD COLUMN IF NOT EXISTS "emailVerifiedAt" TIMESTAMP(3),
+ADD COLUMN IF NOT EXISTS "tokenVersion" INTEGER NOT NULL DEFAULT 0;
 
 -- AlterTable
-ALTER TABLE "Workspace" ADD COLUMN     "businessType" TEXT,
-ADD COLUMN     "city" TEXT,
-ADD COLUMN     "isDemo" BOOLEAN NOT NULL DEFAULT false,
-ADD COLUMN     "onboarding" JSONB,
-ADD COLUMN     "phone" TEXT,
-ADD COLUMN     "settings" JSONB;
+ALTER TABLE "Workspace" ADD COLUMN IF NOT EXISTS "businessType" TEXT,
+ADD COLUMN IF NOT EXISTS "city" TEXT,
+ADD COLUMN IF NOT EXISTS "isDemo" BOOLEAN NOT NULL DEFAULT false,
+ADD COLUMN IF NOT EXISTS "onboarding" JSONB,
+ADD COLUMN IF NOT EXISTS "phone" TEXT,
+ADD COLUMN IF NOT EXISTS "settings" JSONB;
 
 -- CreateTable
-CREATE TABLE "AuthToken" (
+CREATE TABLE IF NOT EXISTS "AuthToken" (
     "id" TEXT NOT NULL,
     "userId" TEXT NOT NULL,
     "purpose" TEXT NOT NULL,
@@ -62,7 +81,7 @@ CREATE TABLE "AuthToken" (
 );
 
 -- CreateTable
-CREATE TABLE "Invitation" (
+CREATE TABLE IF NOT EXISTS "Invitation" (
     "id" TEXT NOT NULL,
     "workspaceId" TEXT NOT NULL,
     "email" TEXT NOT NULL,
@@ -78,7 +97,7 @@ CREATE TABLE "Invitation" (
 );
 
 -- CreateTable
-CREATE TABLE "Activity" (
+CREATE TABLE IF NOT EXISTS "Activity" (
     "id" TEXT NOT NULL,
     "workspaceId" TEXT NOT NULL,
     "contactId" TEXT NOT NULL,
@@ -92,7 +111,7 @@ CREATE TABLE "Activity" (
 );
 
 -- CreateTable
-CREATE TABLE "Task" (
+CREATE TABLE IF NOT EXISTS "Task" (
     "id" TEXT NOT NULL,
     "workspaceId" TEXT NOT NULL,
     "contactId" TEXT,
@@ -114,7 +133,7 @@ CREATE TABLE "Task" (
 );
 
 -- CreateTable
-CREATE TABLE "Project" (
+CREATE TABLE IF NOT EXISTS "Project" (
     "id" TEXT NOT NULL,
     "workspaceId" TEXT NOT NULL,
     "name" TEXT NOT NULL,
@@ -137,8 +156,30 @@ CREATE TABLE "Project" (
     CONSTRAINT "Project_pkey" PRIMARY KEY ("id")
 );
 
+-- Production has an older, empty "Project" table (id, workspaceId, name, description,
+-- createdAt, updatedAt) from an out-of-repo migration, 20260603103404_add_lead_flow_schema.
+-- CREATE TABLE IF NOT EXISTS skips it, so bring it up to this shape in place.
+-- ContactProject references it, so it is upgraded rather than replaced.
+ALTER TABLE "Project" ADD COLUMN IF NOT EXISTS "slug" TEXT,
+ADD COLUMN IF NOT EXISTS "isPublic" BOOLEAN NOT NULL DEFAULT false,
+ADD COLUMN IF NOT EXISTS "location" TEXT,
+ADD COLUMN IF NOT EXISTS "city" TEXT,
+ADD COLUMN IF NOT EXISTS "developerName" TEXT,
+ADD COLUMN IF NOT EXISTS "description" TEXT,
+ADD COLUMN IF NOT EXISTS "reraId" TEXT,
+ADD COLUMN IF NOT EXISTS "priceMin" INTEGER,
+ADD COLUMN IF NOT EXISTS "priceMax" INTEGER,
+ADD COLUMN IF NOT EXISTS "amenities" JSONB,
+ADD COLUMN IF NOT EXISTS "images" JSONB,
+ADD COLUMN IF NOT EXISTS "brochureUrl" TEXT,
+ADD COLUMN IF NOT EXISTS "status" TEXT NOT NULL DEFAULT 'ACTIVE';
+UPDATE "Project" SET "slug" = "id" WHERE "slug" IS NULL;
+ALTER TABLE "Project" ALTER COLUMN "slug" SET NOT NULL;
+ALTER TABLE "Project" ALTER COLUMN "createdAt" SET DATA TYPE TIMESTAMP(3),
+ALTER COLUMN "updatedAt" SET DATA TYPE TIMESTAMP(3);
+
 -- CreateTable
-CREATE TABLE "Unit" (
+CREATE TABLE IF NOT EXISTS "Unit" (
     "id" TEXT NOT NULL,
     "workspaceId" TEXT NOT NULL,
     "projectId" TEXT NOT NULL,
@@ -156,7 +197,7 @@ CREATE TABLE "Unit" (
 );
 
 -- CreateTable
-CREATE TABLE "ConsentEvent" (
+CREATE TABLE IF NOT EXISTS "ConsentEvent" (
     "id" TEXT NOT NULL,
     "workspaceId" TEXT NOT NULL,
     "contactId" TEXT NOT NULL,
@@ -172,7 +213,7 @@ CREATE TABLE "ConsentEvent" (
 );
 
 -- CreateTable
-CREATE TABLE "LeadForm" (
+CREATE TABLE IF NOT EXISTS "LeadForm" (
     "id" TEXT NOT NULL,
     "workspaceId" TEXT NOT NULL,
     "name" TEXT NOT NULL,
@@ -188,7 +229,7 @@ CREATE TABLE "LeadForm" (
 );
 
 -- CreateTable
-CREATE TABLE "IntegrationConnection" (
+CREATE TABLE IF NOT EXISTS "IntegrationConnection" (
     "id" TEXT NOT NULL,
     "workspaceId" TEXT NOT NULL,
     "provider" TEXT NOT NULL,
@@ -206,7 +247,7 @@ CREATE TABLE "IntegrationConnection" (
 );
 
 -- CreateTable
-CREATE TABLE "UsageRecord" (
+CREATE TABLE IF NOT EXISTS "UsageRecord" (
     "id" TEXT NOT NULL,
     "workspaceId" TEXT NOT NULL,
     "metric" TEXT NOT NULL,
@@ -219,7 +260,7 @@ CREATE TABLE "UsageRecord" (
 );
 
 -- CreateTable
-CREATE TABLE "Subscription" (
+CREATE TABLE IF NOT EXISTS "Subscription" (
     "id" TEXT NOT NULL,
     "workspaceId" TEXT NOT NULL,
     "planId" TEXT NOT NULL DEFAULT 'free',
@@ -236,7 +277,7 @@ CREATE TABLE "Subscription" (
 );
 
 -- CreateTable
-CREATE TABLE "BillingEvent" (
+CREATE TABLE IF NOT EXISTS "BillingEvent" (
     "id" TEXT NOT NULL,
     "provider" TEXT NOT NULL,
     "eventId" TEXT NOT NULL,
@@ -247,7 +288,7 @@ CREATE TABLE "BillingEvent" (
 );
 
 -- CreateTable
-CREATE TABLE "ActivationEvent" (
+CREATE TABLE IF NOT EXISTS "ActivationEvent" (
     "id" TEXT NOT NULL,
     "workspaceId" TEXT NOT NULL,
     "event" TEXT NOT NULL,
@@ -258,169 +299,257 @@ CREATE TABLE "ActivationEvent" (
 );
 
 -- CreateIndex
-CREATE UNIQUE INDEX "AuthToken_tokenHash_key" ON "AuthToken"("tokenHash");
+CREATE UNIQUE INDEX IF NOT EXISTS "AuthToken_tokenHash_key" ON "AuthToken"("tokenHash");
 
 -- CreateIndex
-CREATE INDEX "AuthToken_userId_purpose_idx" ON "AuthToken"("userId", "purpose");
+CREATE INDEX IF NOT EXISTS "AuthToken_userId_purpose_idx" ON "AuthToken"("userId", "purpose");
 
 -- CreateIndex
-CREATE UNIQUE INDEX "Invitation_tokenHash_key" ON "Invitation"("tokenHash");
+CREATE UNIQUE INDEX IF NOT EXISTS "Invitation_tokenHash_key" ON "Invitation"("tokenHash");
 
 -- CreateIndex
-CREATE INDEX "Invitation_workspaceId_email_idx" ON "Invitation"("workspaceId", "email");
+CREATE INDEX IF NOT EXISTS "Invitation_workspaceId_email_idx" ON "Invitation"("workspaceId", "email");
 
 -- CreateIndex
-CREATE INDEX "Activity_workspaceId_contactId_createdAt_idx" ON "Activity"("workspaceId", "contactId", "createdAt");
+CREATE INDEX IF NOT EXISTS "Activity_workspaceId_contactId_createdAt_idx" ON "Activity"("workspaceId", "contactId", "createdAt");
 
 -- CreateIndex
-CREATE INDEX "Activity_workspaceId_type_createdAt_idx" ON "Activity"("workspaceId", "type", "createdAt");
+CREATE INDEX IF NOT EXISTS "Activity_workspaceId_type_createdAt_idx" ON "Activity"("workspaceId", "type", "createdAt");
 
 -- CreateIndex
-CREATE INDEX "Task_workspaceId_status_dueAt_idx" ON "Task"("workspaceId", "status", "dueAt");
+CREATE INDEX IF NOT EXISTS "Task_workspaceId_status_dueAt_idx" ON "Task"("workspaceId", "status", "dueAt");
 
 -- CreateIndex
-CREATE INDEX "Task_workspaceId_assignedToId_status_idx" ON "Task"("workspaceId", "assignedToId", "status");
+CREATE INDEX IF NOT EXISTS "Task_workspaceId_assignedToId_status_idx" ON "Task"("workspaceId", "assignedToId", "status");
 
 -- CreateIndex
-CREATE INDEX "Task_contactId_idx" ON "Task"("contactId");
+CREATE INDEX IF NOT EXISTS "Task_contactId_idx" ON "Task"("contactId");
 
 -- CreateIndex
-CREATE UNIQUE INDEX "Task_workspaceId_automationKey_key" ON "Task"("workspaceId", "automationKey");
+CREATE UNIQUE INDEX IF NOT EXISTS "Task_workspaceId_automationKey_key" ON "Task"("workspaceId", "automationKey");
 
 -- CreateIndex
-CREATE UNIQUE INDEX "Project_slug_key" ON "Project"("slug");
+CREATE UNIQUE INDEX IF NOT EXISTS "Project_slug_key" ON "Project"("slug");
 
 -- CreateIndex
-CREATE INDEX "Project_workspaceId_status_idx" ON "Project"("workspaceId", "status");
+CREATE INDEX IF NOT EXISTS "Project_workspaceId_status_idx" ON "Project"("workspaceId", "status");
 
 -- CreateIndex
-CREATE INDEX "Unit_workspaceId_projectId_status_idx" ON "Unit"("workspaceId", "projectId", "status");
+CREATE INDEX IF NOT EXISTS "Unit_workspaceId_projectId_status_idx" ON "Unit"("workspaceId", "projectId", "status");
 
 -- CreateIndex
-CREATE INDEX "ConsentEvent_workspaceId_contactId_createdAt_idx" ON "ConsentEvent"("workspaceId", "contactId", "createdAt");
+CREATE INDEX IF NOT EXISTS "ConsentEvent_workspaceId_contactId_createdAt_idx" ON "ConsentEvent"("workspaceId", "contactId", "createdAt");
 
 -- CreateIndex
-CREATE UNIQUE INDEX "LeadForm_token_key" ON "LeadForm"("token");
+CREATE UNIQUE INDEX IF NOT EXISTS "LeadForm_token_key" ON "LeadForm"("token");
 
 -- CreateIndex
-CREATE INDEX "LeadForm_workspaceId_idx" ON "LeadForm"("workspaceId");
+CREATE INDEX IF NOT EXISTS "LeadForm_workspaceId_idx" ON "LeadForm"("workspaceId");
 
 -- CreateIndex
-CREATE INDEX "IntegrationConnection_workspaceId_provider_idx" ON "IntegrationConnection"("workspaceId", "provider");
+CREATE INDEX IF NOT EXISTS "IntegrationConnection_workspaceId_provider_idx" ON "IntegrationConnection"("workspaceId", "provider");
 
 -- CreateIndex
-CREATE UNIQUE INDEX "IntegrationConnection_provider_externalId_key" ON "IntegrationConnection"("provider", "externalId");
+CREATE UNIQUE INDEX IF NOT EXISTS "IntegrationConnection_provider_externalId_key" ON "IntegrationConnection"("provider", "externalId");
 
 -- CreateIndex
-CREATE INDEX "UsageRecord_workspaceId_period_metric_idx" ON "UsageRecord"("workspaceId", "period", "metric");
+CREATE INDEX IF NOT EXISTS "UsageRecord_workspaceId_period_metric_idx" ON "UsageRecord"("workspaceId", "period", "metric");
 
 -- CreateIndex
-CREATE UNIQUE INDEX "Subscription_workspaceId_key" ON "Subscription"("workspaceId");
+CREATE UNIQUE INDEX IF NOT EXISTS "Subscription_workspaceId_key" ON "Subscription"("workspaceId");
 
 -- CreateIndex
-CREATE UNIQUE INDEX "Subscription_providerSubscriptionId_key" ON "Subscription"("providerSubscriptionId");
+CREATE UNIQUE INDEX IF NOT EXISTS "Subscription_providerSubscriptionId_key" ON "Subscription"("providerSubscriptionId");
 
 -- CreateIndex
-CREATE UNIQUE INDEX "BillingEvent_eventId_key" ON "BillingEvent"("eventId");
+CREATE UNIQUE INDEX IF NOT EXISTS "BillingEvent_eventId_key" ON "BillingEvent"("eventId");
 
 -- CreateIndex
-CREATE UNIQUE INDEX "ActivationEvent_workspaceId_event_key" ON "ActivationEvent"("workspaceId", "event");
+CREATE UNIQUE INDEX IF NOT EXISTS "ActivationEvent_workspaceId_event_key" ON "ActivationEvent"("workspaceId", "event");
 
 -- CreateIndex
-CREATE INDEX "AuditLog_workspaceId_createdAt_idx" ON "AuditLog"("workspaceId", "createdAt");
+CREATE INDEX IF NOT EXISTS "AuditLog_workspaceId_createdAt_idx" ON "AuditLog"("workspaceId", "createdAt");
 
 -- CreateIndex
-CREATE INDEX "ChatMessage_contactId_timestamp_idx" ON "ChatMessage"("contactId", "timestamp");
+CREATE INDEX IF NOT EXISTS "ChatMessage_contactId_timestamp_idx" ON "ChatMessage"("contactId", "timestamp");
 
 -- CreateIndex
-CREATE INDEX "ChatMessage_workspaceId_timestamp_idx" ON "ChatMessage"("workspaceId", "timestamp");
+CREATE INDEX IF NOT EXISTS "ChatMessage_workspaceId_timestamp_idx" ON "ChatMessage"("workspaceId", "timestamp");
 
 -- CreateIndex
-CREATE INDEX "Contact_workspaceId_leadStage_idx" ON "Contact"("workspaceId", "leadStage");
+CREATE INDEX IF NOT EXISTS "Contact_workspaceId_leadStage_idx" ON "Contact"("workspaceId", "leadStage");
 
 -- CreateIndex
-CREATE INDEX "Contact_workspaceId_assignedToId_idx" ON "Contact"("workspaceId", "assignedToId");
+CREATE INDEX IF NOT EXISTS "Contact_workspaceId_assignedToId_idx" ON "Contact"("workspaceId", "assignedToId");
 
 -- CreateIndex
-CREATE INDEX "Contact_workspaceId_nextFollowUpAt_idx" ON "Contact"("workspaceId", "nextFollowUpAt");
+CREATE INDEX IF NOT EXISTS "Contact_workspaceId_nextFollowUpAt_idx" ON "Contact"("workspaceId", "nextFollowUpAt");
 
 -- CreateIndex
-CREATE INDEX "Contact_workspaceId_lastMessageAt_idx" ON "Contact"("workspaceId", "lastMessageAt");
+CREATE INDEX IF NOT EXISTS "Contact_workspaceId_lastMessageAt_idx" ON "Contact"("workspaceId", "lastMessageAt");
 
 -- CreateIndex
-CREATE INDEX "Contact_workspaceId_createdAt_idx" ON "Contact"("workspaceId", "createdAt");
+CREATE INDEX IF NOT EXISTS "Contact_workspaceId_createdAt_idx" ON "Contact"("workspaceId", "createdAt");
 
 -- CreateIndex
-CREATE INDEX "Contact_workspaceId_email_idx" ON "Contact"("workspaceId", "email");
+CREATE INDEX IF NOT EXISTS "Contact_workspaceId_email_idx" ON "Contact"("workspaceId", "email");
 
 -- CreateIndex
-CREATE INDEX "Membership_workspaceId_idx" ON "Membership"("workspaceId");
+CREATE INDEX IF NOT EXISTS "Membership_workspaceId_idx" ON "Membership"("workspaceId");
 
 -- AddForeignKey
-ALTER TABLE "AuthToken" ADD CONSTRAINT "AuthToken_userId_fkey" FOREIGN KEY ("userId") REFERENCES "User"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+DO $$ BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'AuthToken_userId_fkey') THEN
+    ALTER TABLE "AuthToken" ADD CONSTRAINT "AuthToken_userId_fkey" FOREIGN KEY ("userId") REFERENCES "User"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+  END IF;
+END $$;
 
 -- AddForeignKey
-ALTER TABLE "Invitation" ADD CONSTRAINT "Invitation_workspaceId_fkey" FOREIGN KEY ("workspaceId") REFERENCES "Workspace"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+DO $$ BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'Invitation_workspaceId_fkey') THEN
+    ALTER TABLE "Invitation" ADD CONSTRAINT "Invitation_workspaceId_fkey" FOREIGN KEY ("workspaceId") REFERENCES "Workspace"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+  END IF;
+END $$;
 
 -- AddForeignKey
-ALTER TABLE "Contact" ADD CONSTRAINT "Contact_assignedToId_fkey" FOREIGN KEY ("assignedToId") REFERENCES "User"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+DO $$ BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'Contact_assignedToId_fkey') THEN
+    ALTER TABLE "Contact" ADD CONSTRAINT "Contact_assignedToId_fkey" FOREIGN KEY ("assignedToId") REFERENCES "User"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+  END IF;
+END $$;
 
 -- AddForeignKey
-ALTER TABLE "Contact" ADD CONSTRAINT "Contact_projectId_fkey" FOREIGN KEY ("projectId") REFERENCES "Project"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+DO $$ BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'Contact_projectId_fkey') THEN
+    ALTER TABLE "Contact" ADD CONSTRAINT "Contact_projectId_fkey" FOREIGN KEY ("projectId") REFERENCES "Project"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+  END IF;
+END $$;
 
 -- AddForeignKey
-ALTER TABLE "Contact" ADD CONSTRAINT "Contact_unitId_fkey" FOREIGN KEY ("unitId") REFERENCES "Unit"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+DO $$ BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'Contact_unitId_fkey') THEN
+    ALTER TABLE "Contact" ADD CONSTRAINT "Contact_unitId_fkey" FOREIGN KEY ("unitId") REFERENCES "Unit"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+  END IF;
+END $$;
 
 -- AddForeignKey
-ALTER TABLE "ChatMessage" ADD CONSTRAINT "ChatMessage_workspaceId_fkey" FOREIGN KEY ("workspaceId") REFERENCES "Workspace"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+DO $$ BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'ChatMessage_workspaceId_fkey') THEN
+    ALTER TABLE "ChatMessage" ADD CONSTRAINT "ChatMessage_workspaceId_fkey" FOREIGN KEY ("workspaceId") REFERENCES "Workspace"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+  END IF;
+END $$;
 
 -- AddForeignKey
-ALTER TABLE "Activity" ADD CONSTRAINT "Activity_workspaceId_fkey" FOREIGN KEY ("workspaceId") REFERENCES "Workspace"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+DO $$ BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'Activity_workspaceId_fkey') THEN
+    ALTER TABLE "Activity" ADD CONSTRAINT "Activity_workspaceId_fkey" FOREIGN KEY ("workspaceId") REFERENCES "Workspace"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+  END IF;
+END $$;
 
 -- AddForeignKey
-ALTER TABLE "Activity" ADD CONSTRAINT "Activity_contactId_fkey" FOREIGN KEY ("contactId") REFERENCES "Contact"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+DO $$ BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'Activity_contactId_fkey') THEN
+    ALTER TABLE "Activity" ADD CONSTRAINT "Activity_contactId_fkey" FOREIGN KEY ("contactId") REFERENCES "Contact"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+  END IF;
+END $$;
 
 -- AddForeignKey
-ALTER TABLE "Task" ADD CONSTRAINT "Task_workspaceId_fkey" FOREIGN KEY ("workspaceId") REFERENCES "Workspace"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+DO $$ BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'Task_workspaceId_fkey') THEN
+    ALTER TABLE "Task" ADD CONSTRAINT "Task_workspaceId_fkey" FOREIGN KEY ("workspaceId") REFERENCES "Workspace"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+  END IF;
+END $$;
 
 -- AddForeignKey
-ALTER TABLE "Task" ADD CONSTRAINT "Task_contactId_fkey" FOREIGN KEY ("contactId") REFERENCES "Contact"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+DO $$ BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'Task_contactId_fkey') THEN
+    ALTER TABLE "Task" ADD CONSTRAINT "Task_contactId_fkey" FOREIGN KEY ("contactId") REFERENCES "Contact"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+  END IF;
+END $$;
 
 -- AddForeignKey
-ALTER TABLE "Task" ADD CONSTRAINT "Task_assignedToId_fkey" FOREIGN KEY ("assignedToId") REFERENCES "User"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+DO $$ BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'Task_assignedToId_fkey') THEN
+    ALTER TABLE "Task" ADD CONSTRAINT "Task_assignedToId_fkey" FOREIGN KEY ("assignedToId") REFERENCES "User"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+  END IF;
+END $$;
 
 -- AddForeignKey
-ALTER TABLE "Project" ADD CONSTRAINT "Project_workspaceId_fkey" FOREIGN KEY ("workspaceId") REFERENCES "Workspace"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+DO $$ BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'Project_workspaceId_fkey') THEN
+    ALTER TABLE "Project" ADD CONSTRAINT "Project_workspaceId_fkey" FOREIGN KEY ("workspaceId") REFERENCES "Workspace"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+  END IF;
+END $$;
 
 -- AddForeignKey
-ALTER TABLE "Unit" ADD CONSTRAINT "Unit_workspaceId_fkey" FOREIGN KEY ("workspaceId") REFERENCES "Workspace"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+DO $$ BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'Unit_workspaceId_fkey') THEN
+    ALTER TABLE "Unit" ADD CONSTRAINT "Unit_workspaceId_fkey" FOREIGN KEY ("workspaceId") REFERENCES "Workspace"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+  END IF;
+END $$;
 
 -- AddForeignKey
-ALTER TABLE "Unit" ADD CONSTRAINT "Unit_projectId_fkey" FOREIGN KEY ("projectId") REFERENCES "Project"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+DO $$ BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'Unit_projectId_fkey') THEN
+    ALTER TABLE "Unit" ADD CONSTRAINT "Unit_projectId_fkey" FOREIGN KEY ("projectId") REFERENCES "Project"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+  END IF;
+END $$;
 
 -- AddForeignKey
-ALTER TABLE "ConsentEvent" ADD CONSTRAINT "ConsentEvent_workspaceId_fkey" FOREIGN KEY ("workspaceId") REFERENCES "Workspace"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+DO $$ BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'ConsentEvent_workspaceId_fkey') THEN
+    ALTER TABLE "ConsentEvent" ADD CONSTRAINT "ConsentEvent_workspaceId_fkey" FOREIGN KEY ("workspaceId") REFERENCES "Workspace"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+  END IF;
+END $$;
 
 -- AddForeignKey
-ALTER TABLE "ConsentEvent" ADD CONSTRAINT "ConsentEvent_contactId_fkey" FOREIGN KEY ("contactId") REFERENCES "Contact"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+DO $$ BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'ConsentEvent_contactId_fkey') THEN
+    ALTER TABLE "ConsentEvent" ADD CONSTRAINT "ConsentEvent_contactId_fkey" FOREIGN KEY ("contactId") REFERENCES "Contact"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+  END IF;
+END $$;
 
 -- AddForeignKey
-ALTER TABLE "LeadForm" ADD CONSTRAINT "LeadForm_workspaceId_fkey" FOREIGN KEY ("workspaceId") REFERENCES "Workspace"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+DO $$ BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'LeadForm_workspaceId_fkey') THEN
+    ALTER TABLE "LeadForm" ADD CONSTRAINT "LeadForm_workspaceId_fkey" FOREIGN KEY ("workspaceId") REFERENCES "Workspace"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+  END IF;
+END $$;
 
 -- AddForeignKey
-ALTER TABLE "LeadForm" ADD CONSTRAINT "LeadForm_projectId_fkey" FOREIGN KEY ("projectId") REFERENCES "Project"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+DO $$ BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'LeadForm_projectId_fkey') THEN
+    ALTER TABLE "LeadForm" ADD CONSTRAINT "LeadForm_projectId_fkey" FOREIGN KEY ("projectId") REFERENCES "Project"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+  END IF;
+END $$;
 
 -- AddForeignKey
-ALTER TABLE "IntegrationConnection" ADD CONSTRAINT "IntegrationConnection_workspaceId_fkey" FOREIGN KEY ("workspaceId") REFERENCES "Workspace"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+DO $$ BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'IntegrationConnection_workspaceId_fkey') THEN
+    ALTER TABLE "IntegrationConnection" ADD CONSTRAINT "IntegrationConnection_workspaceId_fkey" FOREIGN KEY ("workspaceId") REFERENCES "Workspace"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+  END IF;
+END $$;
 
 -- AddForeignKey
-ALTER TABLE "UsageRecord" ADD CONSTRAINT "UsageRecord_workspaceId_fkey" FOREIGN KEY ("workspaceId") REFERENCES "Workspace"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+DO $$ BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'UsageRecord_workspaceId_fkey') THEN
+    ALTER TABLE "UsageRecord" ADD CONSTRAINT "UsageRecord_workspaceId_fkey" FOREIGN KEY ("workspaceId") REFERENCES "Workspace"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+  END IF;
+END $$;
 
 -- AddForeignKey
-ALTER TABLE "Subscription" ADD CONSTRAINT "Subscription_workspaceId_fkey" FOREIGN KEY ("workspaceId") REFERENCES "Workspace"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+DO $$ BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'Subscription_workspaceId_fkey') THEN
+    ALTER TABLE "Subscription" ADD CONSTRAINT "Subscription_workspaceId_fkey" FOREIGN KEY ("workspaceId") REFERENCES "Workspace"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+  END IF;
+END $$;
 
 -- AddForeignKey
-ALTER TABLE "ActivationEvent" ADD CONSTRAINT "ActivationEvent_workspaceId_fkey" FOREIGN KEY ("workspaceId") REFERENCES "Workspace"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+DO $$ BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'ActivationEvent_workspaceId_fkey') THEN
+    ALTER TABLE "ActivationEvent" ADD CONSTRAINT "ActivationEvent_workspaceId_fkey" FOREIGN KEY ("workspaceId") REFERENCES "Workspace"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+  END IF;
+END $$;
 
 
 -- Map legacy lead stages (HOT/WARM/COLD were temperatures, not pipeline stages)

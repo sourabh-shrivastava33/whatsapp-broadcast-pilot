@@ -7,7 +7,7 @@
     "start": "npx prisma migrate deploy && node index.js",
     "dev": "nodemon index.js",
     "test": "node --test --test-concurrency=1 'tests/**/*.test.js'",
-    "test:db": "DATABASE_URL=${TEST_DATABASE_URL:-postgresql://crm:crm@localhost:5432/crm_test} npx prisma migrate deploy && DATABASE_URL=${TEST_DATABASE_URL:-postgresql://crm:crm@localhost:5432/crm_test} node --test --test-concurrency=1 'tests/**/*.test.js'",
+    "test:db": "DATABASE_URL=${TEST_DATABASE_URL:-postgresql://crm:crm@localhost:5432/crm_test} DIRECT_URL=${TEST_DATABASE_URL:-postgresql://crm:crm@localhost:5432/crm_test} npx prisma migrate deploy && DATABASE_URL=${TEST_DATABASE_URL:-postgresql://crm:crm@localhost:5432/crm_test} node --test --test-concurrency=1 'tests/**/*.test.js'",
     "workers": "node workers.js",
     "build": "npx prisma generate",
     "seed:demo": "node scripts/seed-demo.js"

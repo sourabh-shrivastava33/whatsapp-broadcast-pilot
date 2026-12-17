@@ -36,3 +36,12 @@ Reversible engineering choices made without asking, with the reason. Newest last
     leads the importer cannot see.
 22. **Workspace deletion is blocked while any provider subscription is not cancelled**, and a second checkout
     is refused while a paid subscription exists, so customers are never billed for a deleted workspace.
+23. **Production migrations must be re-runnable.** Prisma 7 runs a migration's statements without a surrounding
+    transaction, so a failure part-way leaves the earlier statements applied (seen on 17 Dec 2026 when
+    `20261217000000_crm_foundation` failed on Neon). Guard DDL with `IF NOT EXISTS` (constraints via a
+    `pg_constraint` check) and keep data updates idempotent, so recovery is `prisma migrate resolve
+    --rolled-back <name>` and a redeploy. Do not add BEGIN/COMMIT to a migration: Prisma then cannot record
+    the real error. Migrations use `DIRECT_URL` (non-pooled) when set.
+    Production also carries an out-of-repo migration, `20260603103404_add_lead_flow_schema` (empty tables
+    Project, ContactProject, LeadFlowEvent, LeadFlowAudit). crm_foundation upgrades that `Project` in place;
+    the other three are unused leftovers and can be dropped later.
