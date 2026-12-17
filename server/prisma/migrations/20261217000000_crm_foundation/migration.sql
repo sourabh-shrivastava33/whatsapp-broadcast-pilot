@@ -156,6 +156,28 @@ CREATE TABLE IF NOT EXISTS "Project" (
     CONSTRAINT "Project_pkey" PRIMARY KEY ("id")
 );
 
+-- Production has an older, empty "Project" table (id, workspaceId, name, description,
+-- createdAt, updatedAt) from an out-of-repo migration, 20260603103404_add_lead_flow_schema.
+-- CREATE TABLE IF NOT EXISTS skips it, so bring it up to this shape in place.
+-- ContactProject references it, so it is upgraded rather than replaced.
+ALTER TABLE "Project" ADD COLUMN IF NOT EXISTS "slug" TEXT,
+ADD COLUMN IF NOT EXISTS "isPublic" BOOLEAN NOT NULL DEFAULT false,
+ADD COLUMN IF NOT EXISTS "location" TEXT,
+ADD COLUMN IF NOT EXISTS "city" TEXT,
+ADD COLUMN IF NOT EXISTS "developerName" TEXT,
+ADD COLUMN IF NOT EXISTS "description" TEXT,
+ADD COLUMN IF NOT EXISTS "reraId" TEXT,
+ADD COLUMN IF NOT EXISTS "priceMin" INTEGER,
+ADD COLUMN IF NOT EXISTS "priceMax" INTEGER,
+ADD COLUMN IF NOT EXISTS "amenities" JSONB,
+ADD COLUMN IF NOT EXISTS "images" JSONB,
+ADD COLUMN IF NOT EXISTS "brochureUrl" TEXT,
+ADD COLUMN IF NOT EXISTS "status" TEXT NOT NULL DEFAULT 'ACTIVE';
+UPDATE "Project" SET "slug" = "id" WHERE "slug" IS NULL;
+ALTER TABLE "Project" ALTER COLUMN "slug" SET NOT NULL;
+ALTER TABLE "Project" ALTER COLUMN "createdAt" SET DATA TYPE TIMESTAMP(3),
+ALTER COLUMN "updatedAt" SET DATA TYPE TIMESTAMP(3);
+
 -- CreateTable
 CREATE TABLE IF NOT EXISTS "Unit" (
     "id" TEXT NOT NULL,

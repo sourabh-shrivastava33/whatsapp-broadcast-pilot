@@ -42,3 +42,6 @@ Reversible engineering choices made without asking, with the reason. Newest last
     `pg_constraint` check) and keep data updates idempotent, so recovery is `prisma migrate resolve
     --rolled-back <name>` and a redeploy. Do not add BEGIN/COMMIT to a migration: Prisma then cannot record
     the real error. Migrations use `DIRECT_URL` (non-pooled) when set.
+    Production also carries an out-of-repo migration, `20260603103404_add_lead_flow_schema` (empty tables
+    Project, ContactProject, LeadFlowEvent, LeadFlowAudit). crm_foundation upgrades that `Project` in place;
+    the other three are unused leftovers and can be dropped later.
