@@ -110,3 +110,82 @@ describe('Unauthenticated access', () => {
     assert.deepEqual(Object.keys(r.data), ['status']);
   });
 });
+
+describe('Workspace deletion', () => {
+  it('only the owner can delete, with the exact name, and everything in the workspace is removed', async () => {
+    const a = await signup('Alice'); const b = await signup('Bob');
+    const sales = await signup('Sales');
+    await addMember(a.workspaceId, sales.userId, 'ADMIN');
+    await as(a).post('/api/leads', { name: 'Buyer', phone: '9876500111' });
+    const keep = (await as(b).post('/api/leads', { name: 'Other', phone: '9876500112' })).data;
+    // Back on the free plan so deletion is allowed.
+    await basePrisma.subscription.update({ where: { workspaceId: a.workspaceId }, data: { planId: 'free' } });
+    assert.equal((await as(sales, a.workspaceId).del('/api/workspace', {}, { confirmName: 'x' })).status, 403);
+    const ws = await basePrisma.workspace.findUnique({ where: { id: a.workspaceId } });
+    assert.equal((await as(a).del('/api/workspace', {}, { confirmName: 'wrong' })).status, 400);
+    assert.equal((await as(a).del('/api/workspace', {}, { confirmName: ws.name })).status, 204);
+    assert.equal(await basePrisma.workspace.count({ where: { id: a.workspaceId } }), 0);
+    assert.equal(await basePrisma.contact.count({ where: { workspaceId: a.workspaceId } }), 0);
+    assert.equal((await as(b).get(`/api/leads/${keep.id}`)).status, 200);
+  });
+
+  it('refuses while a provider subscription is not cancelled, even before activation', async () => {
+    const a = await signup('Alice');
+    await basePrisma.subscription.update({ where: { workspaceId: a.workspaceId }, data: { planId: 'free', status: 'PENDING', providerSubscriptionId: `sub_${Date.now()}` } });
+    const ws = await basePrisma.workspace.findUnique({ where: { id: a.workspaceId } });
+    assert.equal((await as(a).del('/api/workspace', {}, { confirmName: ws.name })).status, 409);
+  });
+
+  it('refuses while a paid plan is active', async () => {
+    const a = await signup('Alice');
+    await basePrisma.subscription.update({ where: { workspaceId: a.workspaceId }, data: { planId: 'solo', status: 'ACTIVE' } });
+    const ws = await basePrisma.workspace.findUnique({ where: { id: a.workspaceId } });
+    const r = await as(a).del('/api/workspace', {}, { confirmName: ws.name });
+    assert.equal(r.status, 409);
+    assert.equal(r.data.code, 'ACTIVE_SUBSCRIPTION');
+  });
+});
+
+describe('Salesperson visibility (review fixes)', () => {
+  async function team() {
+    const owner = await signup('Owner'); const s1 = await signup('Sales One'); const s2 = await signup('Sales Two');
+    await addMember(owner.workspaceId, s1.userId, 'MEMBER');
+    await basePrisma.membership.create({ data: { workspaceId: owner.workspaceId, userId: s2.userId, role: 'MEMBER' } });
+    const ws = owner.workspaceId;
+    return { owner, s1: { ...s1, workspaceId: ws }, s2: { ...s2, workspaceId: ws } };
+  }
+
+  it('legacy workspace-wide contacts and broadcast APIs are closed to salespeople', async () => {
+    const { s1 } = await team();
+    assert.equal((await as(s1).get('/api/contacts')).status, 403);
+    assert.equal((await as(s1).post('/api/contacts', { phone: '9876500300', name: 'x' })).status, 403);
+    assert.equal((await as(s1).post('/api/broadcasts', {})).status, 403);
+  });
+
+  it('a duplicate phone does not reveal another salesperson\'s lead', async () => {
+    const { s1, s2 } = await team();
+    const lead = (await as(s1).post('/api/leads', { name: 'Private Buyer', phone: '9876500301' })).data;
+    const r = await as(s2).post('/api/leads', { phone: '9876500301' });
+    assert.equal(r.status, 409);
+    assert.equal(r.data.details, undefined);
+    assert.ok(!JSON.stringify(r.data).includes(lead.id));
+    assert.ok(!JSON.stringify(r.data).includes('Private Buyer'));
+  });
+
+  it('import never updates a lead the importer cannot see', async () => {
+    const { s1, s2 } = await team();
+    const lead = (await as(s1).post('/api/leads', { name: 'Mine', phone: '9876500302' })).data;
+    const r = await as(s2).post('/api/leads/import', { rows: [{ Name: 'x', Mobile: '9876500302', Email: 'spy@example.com' }], onDuplicate: 'update' });
+    assert.equal(r.data.updated, 0);
+    const after = await basePrisma.contact.findUnique({ where: { id: lead.id } });
+    assert.equal(after.email, null);
+  });
+
+  it('tasks on a lead disappear for the old owner after reassignment', async () => {
+    const { owner, s1, s2 } = await team();
+    const lead = (await as(s1).post('/api/leads', { name: 'Moving', phone: '9876500303', nextFollowUpAt: new Date(Date.now() + 86400000).toISOString() })).data;
+    assert.ok((await as(s1).get('/api/tasks?status=ALL')).data.items.some((t) => t.contactId === lead.id));
+    await as(owner).post('/api/leads/assign', { ids: [lead.id], assignedToId: s2.userId });
+    assert.ok(!(await as(s1).get('/api/tasks?status=ALL')).data.items.some((t) => t.contactId === lead.id));
+  });
+});

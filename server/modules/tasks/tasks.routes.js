@@ -13,7 +13,9 @@ const TYPES = ['FOLLOW_UP', 'CALL', 'SITE_VISIT', 'MEETING', 'OTHER'];
 /** Tasks a user may see: admins all; salespeople their own and unassigned ones on visible leads. */
 export function taskVisibility(ctx) {
   if (can(ctx, PERMISSIONS.LEADS_VIEW_ALL)) return {};
-  return { OR: [{ assignedToId: ctx.userId }, { assignedToId: null, contact: { assignedToId: null } }, { assignedToId: null, contact: { assignedToId: ctx.userId } }] };
+  // A task on a lead must also be on a lead the user can still see (leads get reassigned).
+  const visibleLead = { OR: [{ contactId: null }, { contact: { OR: [{ assignedToId: ctx.userId }, { assignedToId: null }] } }] };
+  return { AND: [visibleLead, { OR: [{ assignedToId: ctx.userId }, { assignedToId: null }] }] };
 }
 
 const TASK_INCLUDE = {

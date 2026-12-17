@@ -2,7 +2,7 @@ import express from 'express';
 import { z } from 'zod';
 import { basePrisma } from '../../db.js';
 import { ah, parse, HttpError, notFound, forbidden } from '../../lib/http.js';
-import { requirePermission } from '../../middleware/rbac.js';
+import { requirePermission, requireRole } from '../../middleware/rbac.js';
 import { PERMISSIONS, ROLES, isRoleAtLeast, ROLE_LABELS } from '../../constants/permissions.js';
 import { getSettings, DEFAULT_SETTINGS } from './settings.js';
 import { randomToken, sha256 } from '../../lib/crypto.js';
@@ -49,6 +49,25 @@ router.patch('/', requirePermission(PERMISSIONS.WORKSPACE_EDIT), ah(async (req, 
   });
   if (settings) logger.audit('WORKSPACE_SETTINGS_CHANGED', 'Workspace', w.id, { changed: Object.keys(settings) });
   res.json(view(w, req.membership.role));
+}));
+
+/**
+ * Permanently delete the workspace and all its data (leads, chats, projects, tasks, consent records).
+ * Owner only; the owner must type the workspace name. Paid plans must be cancelled first so billing
+ * never continues for a deleted workspace. An audit entry (ids only, no customer data) is kept.
+ */
+router.delete('/', requireRole(ROLES.OWNER), ah(async (req, res) => {
+  const body = parse(z.object({ confirmName: z.string().max(120) }), req.body);
+  const w = await basePrisma.workspace.findUnique({ where: { id: req.workspaceId }, include: { subscription: true } });
+  if (body.confirmName.trim() !== w.name) throw new HttpError(400, 'Type the workspace name exactly to confirm', 'CONFIRMATION_MISMATCH');
+  const sub = w.subscription;
+  // Any provider subscription not confirmed cancelled could still charge the customer.
+  if (sub && ((sub.providerSubscriptionId && sub.status !== 'CANCELLED') || (sub.planId !== 'free' && sub.status !== 'CANCELLED'))) {
+    throw new HttpError(409, 'Cancel your paid plan before deleting the workspace', 'ACTIVE_SUBSCRIPTION');
+  }
+  await basePrisma.workspace.delete({ where: { id: w.id } });
+  logger.audit('WORKSPACE_DELETED', 'Workspace', w.id, { workspaceId: null, deletedWorkspaceId: w.id });
+  res.status(204).end();
 }));
 
 /** Onboarding progress: steps can be completed or skipped and revisited later. */

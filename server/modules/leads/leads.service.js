@@ -19,6 +19,11 @@ export const can = (ctx, perm) => hasPermission(ctx.role, perm);
  * Leads a user may see. Owners/admins see everything; salespeople see leads assigned to them
  * plus unassigned leads (so they can pick up new enquiries).
  */
+/** True when this user may see the given lead record. */
+export function canSeeLead(ctx, lead) {
+  return can(ctx, PERMISSIONS.LEADS_VIEW_ALL) || !lead.assignedToId || lead.assignedToId === ctx.userId;
+}
+
 export function visibilityWhere(ctx) {
   const base = { mergedIntoId: null };
   if (can(ctx, PERMISSIONS.LEADS_VIEW_ALL)) return base;
@@ -136,7 +141,9 @@ export async function createLead(ctx, input, { source = 'MANUAL', system = false
 
   const existing = await prisma.contact.findUnique({ where: { workspaceId_phone: { workspaceId: ctx.workspaceId, phone } } });
   if (existing) {
-    throw conflict('A lead with this phone number already exists', { existingLeadId: existing.id, name: existing.name });
+    // Only reveal which lead it is to someone allowed to see it.
+    if (system || canSeeLead(ctx, existing)) throw conflict('A lead with this phone number already exists', { existingLeadId: existing.id, name: existing.name });
+    throw conflict('A teammate already has a lead with this phone number. Ask your admin to assign it to you.');
   }
 
   let assignedToId = input.assignedToId ?? null;
@@ -221,7 +228,7 @@ export async function updateLead(ctx, id, patch) {
     if (!phone) throw badRequest('Enter a valid phone number');
     if (phone !== lead.phone) {
       const clash = await prisma.contact.findUnique({ where: { workspaceId_phone: { workspaceId: ctx.workspaceId, phone } } });
-      if (clash) throw conflict('Another lead already has this phone number', { existingLeadId: clash.id });
+      if (clash) throw conflict('Another lead already has this phone number', canSeeLead(ctx, clash) ? { existingLeadId: clash.id } : undefined);
       data.phone = phone;
     }
   }

@@ -28,8 +28,9 @@ import './Sidebar.css'
 const navGroups = [
   {
     title: 'Management',
-    items: [
-      { path: '/', label: 'Dashboard', icon: LayoutDashboard },
+      items: [
+      { path: '/today', label: 'Back to CRM', icon: Users },
+      { path: '/wa', label: 'WhatsApp overview', icon: LayoutDashboard },
       { path: '/accounts', label: 'Accounts', icon: Smartphone },
       { path: '/health', label: 'Account Health', icon: Activity },
       { path: '/compliance', label: 'Compliance', icon: ShieldCheck },
@@ -38,7 +39,6 @@ const navGroups = [
   {
     title: 'Marketing',
     items: [
-      { path: '/contacts', label: 'Contacts', icon: Users },
       { path: '/media', label: 'Media Library', icon: ImageIcon },
       { path: '/templates', label: 'Templates', icon: FileText },
       { path: '/broadcast', label: 'Broadcast', icon: Radio },
@@ -47,7 +47,7 @@ const navGroups = [
   {
     title: 'Communication',
     items: [
-      { path: '/inbox', label: 'Inbox', icon: MessageSquare },
+      { path: '/chats', label: 'Chats', icon: MessageSquare },
       { path: '/webhooks', label: 'Webhooks', icon: Globe },
     ]
   }

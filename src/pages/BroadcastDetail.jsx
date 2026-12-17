@@ -296,7 +296,7 @@ export default function BroadcastDetail() {
                       key={m.id} 
                       className="recipient-row clickable"
                       style={{ cursor: 'pointer' }}
-                      onClick={() => navigate(`/inbox?contactId=${m.contact.id}`)}
+                      onClick={() => navigate(`/chats/${m.contact.id}`)}
                     >
                       <div className="recipient-info">
                         <span className="recipient-name">{m.contact.name}</span>

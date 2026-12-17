@@ -86,7 +86,7 @@ export async function sendAndRecord(ctx, contact, { payload, type, body, mediaUr
     await prisma.contact.update({ where: { id: contact.id }, data: { lastMessageAt: new Date(), lastContactedAt: new Date(), unreadCount: 0 } });
     if (!r.demo) await basePrisma.usageRecord.create({ data: { workspaceId: ctx.workspaceId, metric: 'WA_MESSAGE_OUT', quantity: 1, period: period(), metadata: { type } } });
   }
-  getIO().emit('new_message', { message, contact: { id: contact.id } });
+  getIO().emit('new_message', { contactId: contact.id, messageId: message.id, fromMe: true });
   return { message, ok: r.ok, error: r.error, retryable: r.retryable };
 }
 

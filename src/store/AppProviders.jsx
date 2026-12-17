@@ -10,13 +10,11 @@ import { TemplatesProvider } from './TemplatesContext'
 import { BroadcastsProvider } from './BroadcastsContext'
 import { MediaProvider } from './MediaContext'
 import { ToastProvider } from './ToastContext'
-import { AuthProvider } from '../contexts/AuthContext'
 
 export function AppProviders({ children }) {
   return (
     <ThemeProvider>
       <ToastProvider>
-        <AuthProvider>
           <AccountsProvider>
           <ContactsProvider>
             <MediaProvider>
@@ -28,7 +26,6 @@ export function AppProviders({ children }) {
             </MediaProvider>
           </ContactsProvider>
         </AccountsProvider>
-      </AuthProvider>
     </ToastProvider>
   </ThemeProvider>
   )

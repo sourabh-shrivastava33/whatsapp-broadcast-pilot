@@ -1,3 +1,24 @@
+# Sitewise: WhatsApp-first CRM for real estate brokers
+
+Mobile-first, self-serve CRM for brokers, channel partners and small developers in India: one lead list from
+WhatsApp, portals, ads and project pages; a Today screen that says who to call next; a WhatsApp inbox on the
+official Cloud API; a simple pipeline; projects with shareable pages. AI is optional.
+
+- Product: [docs/PRODUCT_BRIEF.md](docs/PRODUCT_BRIEF.md), [docs/PRD.md](docs/PRD.md), [docs/ROADMAP.md](docs/ROADMAP.md)
+- Engineering: [CLAUDE.md](CLAUDE.md), [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), [docs/DECISIONS.md](docs/DECISIONS.md)
+- Security and QA: [docs/SECURITY.md](docs/SECURITY.md), [docs/QA_CHECKLIST.md](docs/QA_CHECKLIST.md)
+- Environment variables: [.env.example](.env.example)
+
+## Quick start (local)
+1. Postgres and Redis running locally. Copy `.env.example` to `.env` and fill DATABASE_URL, REDIS_URL, META_APP_SECRET.
+2. `npm install && (cd server && npm install && npx prisma migrate deploy)`
+3. `cd server && node index.js` (API on :10000) and in another terminal `npm run dev` (app on :3000).
+4. Register, then open the demo workspace from the Setup page to explore with sample data.
+
+The original broadcast tool documentation follows.
+
+---
+
 # WhatsApp Broadcast CRM
 
 A premium, production-grade WhatsApp Broadcast system built with React, Node.js, and BullMQ. This platform allows businesses to manage templates, contacts, and execute mass messaging campaigns across multiple WhatsApp Business Accounts (WABA) with intelligent load balancing and real-time monitoring.

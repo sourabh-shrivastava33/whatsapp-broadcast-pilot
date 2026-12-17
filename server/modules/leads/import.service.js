@@ -3,7 +3,7 @@ import { normalizePhone } from '../../lib/phone.js';
 import { badRequest, forbidden } from '../../lib/http.js';
 import { PERMISSIONS } from '../../constants/permissions.js';
 import { trackActivation } from '../activation/activation.service.js';
-import { can } from './leads.service.js';
+import { can, canSeeLead } from './leads.service.js';
 import { STAGES } from './constants.js';
 
 export const MAX_IMPORT_ROWS = 5000;
@@ -91,7 +91,8 @@ export async function importLeads(ctx, rows, { onDuplicate = 'skip', projectId =
       preferredLocation: r.preferredLocation, propertyType: r.propertyType,
     };
     if (current) {
-      if (onDuplicate !== 'update') { report.skipped++; continue; }
+      // Never modify a lead the importer cannot see (another salesperson's lead).
+      if (onDuplicate !== 'update' || !canSeeLead(ctx, current)) { report.skipped++; continue; }
       const fill = {};
       for (const [k, v] of Object.entries(fields)) if (v != null && current[k] == null) fill[k] = v;
       if (projectId && !current.projectId) fill.projectId = projectId;

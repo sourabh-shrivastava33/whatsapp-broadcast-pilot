@@ -102,7 +102,8 @@ export async function processInboundMessage({ account, msg, profileName, resolve
   const updated = await prisma.contact.update({ where: { id: contact.id }, data: update });
 
   trackActivation(account.workspaceId, 'FIRST_CONVERSATION');
-  getIO().emit('new_message', { message, contact: { id: updated.id, name: updated.name, unreadCount: updated.unreadCount, lastMessageAt: updated.lastMessageAt, assignedToId: updated.assignedToId } });
+  // Minimal payload: the room is workspace-wide but lead visibility is per salesperson, so clients refetch via the API.
+  getIO().emit('new_message', { contactId: updated.id, messageId: message.id, fromMe: false, assignedToId: updated.assignedToId });
   logger.info('Inbound WhatsApp message stored', { contactId: contact.id, created });
   return { duplicate: false, contact: updated, message, created };
 }

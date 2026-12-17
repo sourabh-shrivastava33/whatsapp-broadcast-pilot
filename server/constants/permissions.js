@@ -121,14 +121,13 @@ export const ROLE_PERMISSIONS = {
     PERMISSIONS.AUDIT_VIEW,
     ...CRM_ADMIN,
   ],
+  // Salespeople work their own leads through the CRM routes (visibility-filtered). The legacy
+  // contact/segment/broadcast routes see the whole workspace, so they are admin-only.
   [ROLES.MEMBER]: [
     PERMISSIONS.WORKSPACE_VIEW,
     PERMISSIONS.MEMBERS_VIEW,
     PERMISSIONS.ACCOUNTS_VIEW,
-    PERMISSIONS.CONTACTS_VIEW,
-    PERMISSIONS.CONTACTS_MANAGE,
     PERMISSIONS.BROADCASTS_VIEW,
-    PERMISSIONS.BROADCASTS_MANAGE,
     PERMISSIONS.TEMPLATES_VIEW,
     PERMISSIONS.TEMPLATES_MANAGE,
     PERMISSIONS.MEDIA_VIEW,

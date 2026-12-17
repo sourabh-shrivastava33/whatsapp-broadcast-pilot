@@ -79,5 +79,5 @@ export const as = (u, wsId) => ({
   get: (p, h) => api(u.token, 'GET', p, undefined, { 'x-workspace-id': wsId || u.workspaceId, ...h }),
   post: (p, b, h) => api(u.token, 'POST', p, b ?? {}, { 'x-workspace-id': wsId || u.workspaceId, ...h }),
   patch: (p, b, h) => api(u.token, 'PATCH', p, b ?? {}, { 'x-workspace-id': wsId || u.workspaceId, ...h }),
-  del: (p, h) => api(u.token, 'DELETE', p, undefined, { 'x-workspace-id': wsId || u.workspaceId, ...h }),
+  del: (p, h, b) => api(u.token, 'DELETE', p, b, { 'x-workspace-id': wsId || u.workspaceId, ...h }),
 });

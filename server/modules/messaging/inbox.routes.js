@@ -119,7 +119,7 @@ router.post('/:contactId/notes', requirePermission(PERMISSIONS.LEADS_MANAGE), ah
   const body = parse(z.object({ text: z.string().trim().min(1).max(2000) }), req.body);
   const lead = await getVisibleLead(ctx, req.params.contactId);
   const message = await prisma.chatMessage.create({ data: { contactId: lead.id, fromMe: true, isInternalNote: true, type: 'note', body: body.text, sentByUserId: ctx.userId } });
-  getIO().emit('new_message', { message, contact: { id: lead.id } });
+  getIO().emit('new_message', { contactId: lead.id, messageId: message.id, fromMe: true });
   res.status(201).json(message);
 }));
 

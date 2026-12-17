@@ -6,7 +6,7 @@ import './CommandStrip.css'
 
 const demoSteps = [
   { id: 1, label: 'Connect Account', path: '/accounts' },
-  { id: 2, label: 'Add Contacts', path: '/contacts' },
+  { id: 2, label: 'Add Leads', path: '/import' },
   { id: 3, label: 'Create Template', path: '/templates' },
   { id: 4, label: 'Broadcast', path: '/broadcast' },
 ]

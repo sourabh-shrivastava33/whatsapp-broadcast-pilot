@@ -21,6 +21,10 @@ router.get('/', requirePermission(PERMISSIONS.BILLING_VIEW), ah(async (req, res)
 router.post('/checkout', requirePermission(PERMISSIONS.BILLING_MANAGE), ah(async (req, res) => {
   const body = parse(z.object({ planId: z.enum(['solo', 'team']), seats: z.coerce.number().int().min(1).max(50).default(1) }), req.body);
   if (!razorpayConfigured()) throw new HttpError(503, 'Online payments are not set up yet. Contact us to upgrade.', 'PAYMENTS_NOT_CONFIGURED');
+  const existing = await basePrisma.subscription.findUnique({ where: { workspaceId: req.workspaceId } });
+  if (existing?.providerSubscriptionId && existing.status !== 'CANCELLED' && existing.planId !== 'free') {
+    throw new HttpError(409, 'You already have a paid subscription. Cancel it before switching plans.', 'SUBSCRIPTION_EXISTS');
+  }
   const plan = getPlan(body.planId);
   const providerPlanId = process.env[plan.razorpayPlanEnv];
   if (!providerPlanId) throw new HttpError(503, `Plan ${plan.name} is not configured with the payment provider yet`, 'PLAN_NOT_CONFIGURED');

@@ -126,9 +126,11 @@ app.use((req, res, next) => {
 // ─── Rate Limiters ────────────────────────────────────────────────
 
 /** General API limiter: 200 requests per 15 minutes per IP */
+// Coarse abuse guard per IP. An office of salespeople often shares one IP and the app makes
+// several calls per screen, so this is generous; sensitive routes have their own tighter limits.
 const generalLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
-  max: 200,
+  max: Number(process.env.API_RATE_LIMIT_PER_15M) || 1500,
   standardHeaders: true,
   legacyHeaders: false,
   message: { error: "Too many requests, please try again later." },

@@ -64,3 +64,6 @@ test.md
 /server/scratch/
 /server/test.js
 /server/uploads/
+
+# Redis snapshots
+dump.rdb
